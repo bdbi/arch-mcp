@@ -88,7 +88,7 @@ func RegisterAUR(server *mcp.Server, client *Client) {
 		output, err := client.readAURPKGBUILD(ctx, input.Name)
 		return nil, output, err
 	})
-	registerAURAssessment(server, client, aurreview.Fetch)
+	registerAURReviewPrompt(server, client, aurreview.Fetch)
 }
 
 func (client *Client) searchAUR(ctx context.Context, query string) (aurSearchOutput, error) {
