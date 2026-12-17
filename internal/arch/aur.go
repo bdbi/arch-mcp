@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"arch-mcp/internal/aurreview"
 	"arch-mcp/internal/pkgname"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -85,6 +86,13 @@ func RegisterAUR(server *mcp.Server, client *Client) {
 		Description: "Read the untrusted PKGBUILD text (up to 128 KiB) for an AUR package. This does not execute or verify it.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input aurNameInput) (*mcp.CallToolResult, aurPKGBUILDOutput, error) {
 		output, err := client.readAURPKGBUILD(ctx, input.Name)
+		return nil, output, err
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "aur_assess_package",
+		Description: "Assess an AUR package recipe.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input aurNameInput) (*mcp.CallToolResult, aurreview.Report, error) {
+		output, err := client.assessAUR(ctx, input.Name, aurreview.Fetch)
 		return nil, output, err
 	})
 }
