@@ -6,9 +6,10 @@ import (
 	"errors"
 	"mime"
 	"net/url"
-	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"arch-mcp/internal/pkgname"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -18,8 +19,6 @@ const (
 	aurWarning       = "Contenuto inviato dalla comunità AUR; la consultazione non ne verifica la sicurezza."
 	maxPKGBUILDBytes = 128 << 10
 )
-
-var packageNamePattern = regexp.MustCompile(`^[A-Za-z0-9_+@][A-Za-z0-9_+@.-]*$`)
 
 type aurSearchInput struct {
 	Query string `json:"query" jsonschema:"Package name search text (2 to 255 bytes)."`
@@ -103,7 +102,7 @@ func (client *Client) searchAUR(ctx context.Context, query string) (aurSearchOut
 	records = records[:min(len(records), maxResults)]
 	results := make([]aurPackage, 0, len(records))
 	for _, record := range records {
-		if !validPackageName(record.Name) || !validPackageName(record.PackageBase) {
+		if !pkgname.Valid(record.Name) || !pkgname.Valid(record.PackageBase) {
 			return aurSearchOutput{}, errors.New("AUR returned an invalid package name or package base")
 		}
 		results = append(results, record.result())
@@ -141,7 +140,7 @@ func (client *Client) readAURPKGBUILD(ctx context.Context, name string) (aurPKGB
 }
 
 func (client *Client) lookupAURPackage(ctx context.Context, name string) (aurPackageRecord, error) {
-	if !validPackageName(name) {
+	if !pkgname.Valid(name) {
 		return aurPackageRecord{}, errors.New("invalid AUR package name")
 	}
 	params := url.Values{"arg[]": {name}}
@@ -153,7 +152,7 @@ func (client *Client) lookupAURPackage(ctx context.Context, name string) (aurPac
 	}
 	for _, record := range records {
 		if record.Name == name {
-			if !validPackageName(record.PackageBase) {
+			if !pkgname.Valid(record.PackageBase) {
 				return aurPackageRecord{}, errors.New("AUR returned an invalid package base")
 			}
 			return record, nil
@@ -182,8 +181,4 @@ func (record aurPackageRecord) result() aurPackage {
 		Name: record.Name, PackageBase: record.PackageBase, Version: record.Version,
 		Description: record.Description, URL: "https://" + aurHost + "/packages/" + url.PathEscape(record.Name),
 	}
-}
-
-func validPackageName(name string) bool {
-	return len(name) <= 255 && packageNamePattern.MatchString(name)
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"arch-mcp/internal/arch"
+	"arch-mcp/internal/local"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,5 +26,6 @@ func newServer() *mcp.Server {
 	arch.RegisterWiki(server, client)
 	arch.RegisterOfficialPackages(server, client)
 	arch.RegisterAUR(server, client)
+	local.Register(server)
 	return server
 }
