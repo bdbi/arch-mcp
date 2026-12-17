@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 
+	"arch-mcp/internal/arch"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -16,7 +18,9 @@ func main() {
 }
 
 func newServer() *mcp.Server {
-	return mcp.NewServer(&mcp.Implementation{Name: "arch-mcp", Version: "0.1.0"}, &mcp.ServerOptions{
+	server := mcp.NewServer(&mcp.Implementation{Name: "arch-mcp", Version: "0.1.0"}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
 	})
+	arch.RegisterWiki(server, arch.NewClient())
+	return server
 }
