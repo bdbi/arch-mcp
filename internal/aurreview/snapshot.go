@@ -17,6 +17,15 @@ type File struct {
 	Text string
 }
 
+type Recipe struct {
+	Name     string
+	Base     string
+	Source   string
+	Revision string
+}
+
+func ValidRevision(id string) bool { return objectID(id) }
+
 func objectID(id string) bool {
 	if len(id) != 40 && len(id) != 64 {
 		return false

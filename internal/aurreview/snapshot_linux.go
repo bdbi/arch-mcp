@@ -28,21 +28,30 @@ const (
 var errGitOutputLimit = errors.New("Git output exceeds size limit")
 
 func Fetch(ctx context.Context, base string) (Snapshot, error) {
-	source, err := aurSource(base)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	dir, source, cleanup, err := cloneRepository(ctx, base)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	dir, err := os.MkdirTemp("", "arch-mcp-aur-")
+	defer cleanup()
+	return readSnapshot(ctx, dir, source)
+}
+
+func cloneRepository(ctx context.Context, base string) (dir, source string, cleanup func(), err error) {
+	source, err = aurSource(base)
 	if err != nil {
-		return Snapshot{}, errors.New("could not create temporary directory for AUR snapshot")
+		return "", "", nil, err
 	}
-	defer os.RemoveAll(dir)
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+	dir, err = os.MkdirTemp("", "arch-mcp-aur-")
+	if err != nil {
+		return "", "", nil, errors.New("could not create temporary directory for AUR snapshot")
+	}
 	if _, err := runGit(ctx, dir, 4096, "clone", "--bare", "--depth=1", "--no-tags", "--quiet", "--", source, "repo.git"); err != nil {
-		return Snapshot{}, fmt.Errorf("could not fetch AUR snapshot: %w", err)
+		_ = os.RemoveAll(dir)
+		return "", "", nil, fmt.Errorf("could not fetch AUR snapshot: %w", err)
 	}
-	return readSnapshot(ctx, filepath.Join(dir, "repo.git"), source)
+	return filepath.Join(dir, "repo.git"), source, func() { _ = os.RemoveAll(dir) }, nil
 }
 
 func aurSource(base string) (string, error) {
@@ -52,11 +61,19 @@ func aurSource(base string) (string, error) {
 	return "https://aur.archlinux.org/" + base + ".git", nil
 }
 
-func readSnapshot(ctx context.Context, dir, source string) (Snapshot, error) {
+func repositoryRevision(ctx context.Context, dir string) (string, error) {
 	rawRevision, err := runGit(ctx, dir, 128, "rev-parse", "--verify", "HEAD^{commit}")
 	revision := strings.TrimSpace(string(rawRevision))
 	if err != nil || !objectID(revision) {
-		return Snapshot{}, errors.New("could not identify AUR snapshot revision")
+		return "", errors.New("could not identify AUR snapshot revision")
+	}
+	return revision, nil
+}
+
+func readSnapshot(ctx context.Context, dir, source string) (Snapshot, error) {
+	revision, err := repositoryRevision(ctx, dir)
+	if err != nil {
+		return Snapshot{}, err
 	}
 	listing, err := runGit(ctx, dir, 256<<10, "ls-tree", "-r", "-z", "--full-tree", revision)
 	if err != nil && !errors.Is(err, errGitOutputLimit) {
@@ -92,34 +109,58 @@ func readSnapshot(ctx context.Context, dir, source string) (Snapshot, error) {
 }
 
 func readTreeEntry(ctx context.Context, dir, entry string, remaining *int) (File, string) {
+	blob, reason := parseBlob(entry)
+	if reason != "" {
+		return File{}, reason
+	}
+	content, reason := readBlob(ctx, dir, blob, maxFileBytes, remaining)
+	if reason != "" {
+		return File{}, reason
+	}
+	if !utf8.Valid(content) || bytes.ContainsRune(content, 0) {
+		return File{}, fmt.Sprintf("%q: not UTF-8 text", blob.name)
+	}
+	return File{Path: blob.name, Text: string(content)}, ""
+}
+
+type gitBlob struct {
+	name, id string
+	mode     os.FileMode
+}
+
+func parseBlob(entry string) (gitBlob, string) {
 	metadata, name, found := strings.Cut(entry, "\t")
 	fields := strings.Fields(metadata)
 	if !found || len(fields) != 3 || !objectID(fields[2]) || name == "" ||
 		path.IsAbs(name) || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") ||
 		!utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl) {
-		return File{}, "invalid Git tree entry"
+		return gitBlob{}, "invalid Git tree entry"
 	}
 	if fields[1] != "blob" || fields[0] != "100644" && fields[0] != "100755" {
-		return File{}, fmt.Sprintf("%q: not a regular Git blob", name)
+		return gitBlob{}, fmt.Sprintf("%q: not a regular Git blob", name)
 	}
-	id := fields[2]
-	rawSize, err := runGit(ctx, dir, 32, "cat-file", "-s", id)
+	mode := os.FileMode(0o600)
+	if fields[0] == "100755" {
+		mode = 0o700
+	}
+	return gitBlob{name: name, id: fields[2], mode: mode}, ""
+}
+
+func readBlob(ctx context.Context, dir string, blob gitBlob, limit int, remaining *int) ([]byte, string) {
+	rawSize, err := runGit(ctx, dir, 32, "cat-file", "-s", blob.id)
 	size, parseErr := strconv.Atoi(strings.TrimSpace(string(rawSize)))
 	if err != nil || parseErr != nil || size < 0 {
-		return File{}, fmt.Sprintf("%q: could not read file size", name)
+		return nil, fmt.Sprintf("%q: could not read file size", blob.name)
 	}
-	if size > maxFileBytes || size > *remaining {
-		return File{}, fmt.Sprintf("%q: exceeds the file or snapshot size limit", name)
+	if size > limit || size > *remaining {
+		return nil, fmt.Sprintf("%q: exceeds the file or snapshot size limit", blob.name)
 	}
 	*remaining -= size
-	content, err := runGit(ctx, dir, size, "cat-file", "blob", id)
+	content, err := runGit(ctx, dir, size, "cat-file", "blob", blob.id)
 	if err != nil || len(content) != size {
-		return File{}, fmt.Sprintf("%q: could not read Git blob", name)
+		return nil, fmt.Sprintf("%q: could not read Git blob", blob.name)
 	}
-	if !utf8.Valid(content) || bytes.ContainsRune(content, 0) {
-		return File{}, fmt.Sprintf("%q: not UTF-8 text", name)
-	}
-	return File{Path: name, Text: string(content)}, ""
+	return content, ""
 }
 
 func runGit(ctx context.Context, dir string, limit int, arguments ...string) ([]byte, error) {
