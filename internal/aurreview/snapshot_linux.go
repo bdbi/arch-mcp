@@ -81,18 +81,17 @@ func readSnapshot(ctx context.Context, dir, source string) (Snapshot, error) {
 			snapshot.CoverageReasons = append(snapshot.CoverageReasons, "snapshot deadline expired")
 			break
 		}
-		file, reason := readTreeEntry(ctx, dir, string(entry), remaining)
+		file, reason := readTreeEntry(ctx, dir, string(entry), &remaining)
 		if reason != "" {
 			snapshot.CoverageReasons = append(snapshot.CoverageReasons, reason)
 			continue
 		}
 		snapshot.Files = append(snapshot.Files, file)
-		remaining -= len(file.Text)
 	}
 	return snapshot, nil
 }
 
-func readTreeEntry(ctx context.Context, dir, entry string, remaining int) (File, string) {
+func readTreeEntry(ctx context.Context, dir, entry string, remaining *int) (File, string) {
 	metadata, name, found := strings.Cut(entry, "\t")
 	fields := strings.Fields(metadata)
 	if !found || len(fields) != 3 || !objectID(fields[2]) || name == "" ||
@@ -109,9 +108,10 @@ func readTreeEntry(ctx context.Context, dir, entry string, remaining int) (File,
 	if err != nil || parseErr != nil || size < 0 {
 		return File{}, fmt.Sprintf("%q: could not read file size", name)
 	}
-	if size > maxFileBytes || size > remaining {
+	if size > maxFileBytes || size > *remaining {
 		return File{}, fmt.Sprintf("%q: exceeds the file or snapshot size limit", name)
 	}
+	*remaining -= size
 	content, err := runGit(ctx, dir, size, "cat-file", "blob", id)
 	if err != nil || len(content) != size {
 		return File{}, fmt.Sprintf("%q: could not read Git blob", name)

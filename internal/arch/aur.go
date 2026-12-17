@@ -88,13 +88,7 @@ func RegisterAUR(server *mcp.Server, client *Client) {
 		output, err := client.readAURPKGBUILD(ctx, input.Name)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "aur_assess_package",
-		Description: "Assess an AUR package recipe.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input aurNameInput) (*mcp.CallToolResult, aurreview.Report, error) {
-		output, err := client.assessAUR(ctx, input.Name, aurreview.Fetch)
-		return nil, output, err
-	})
+	registerAURAssessment(server, client, aurreview.Fetch)
 }
 
 func (client *Client) searchAUR(ctx context.Context, query string) (aurSearchOutput, error) {

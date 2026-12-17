@@ -169,10 +169,15 @@ func pipeEndpoint(stmt *syntax.Stmt, first bool) *syntax.Stmt {
 	return stmt
 }
 
-func commandArgs(stmt *syntax.Stmt) []string {
+func commandArgs(stmt *syntax.Stmt, descriptor string) []string {
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Args) == 0 || len(stmt.Redirs) != 0 {
+	if !ok || len(call.Args) == 0 {
 		return nil
+	}
+	for _, redirect := range stmt.Redirs {
+		if redirects(redirect, descriptor) {
+			return nil
+		}
 	}
 	var args []string
 	for _, word := range call.Args {
@@ -181,8 +186,20 @@ func commandArgs(stmt *syntax.Stmt) []string {
 	return args
 }
 
+func redirects(redirect *syntax.Redirect, descriptor string) bool {
+	if redirect.N != nil {
+		return redirect.N.Value == descriptor
+	}
+	switch redirect.Op {
+	case syntax.RdrIn, syntax.RdrInOut, syntax.DplIn, syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+		return descriptor == "0"
+	default:
+		return descriptor == "1"
+	}
+}
+
 func downloadToStdout(stmt *syntax.Stmt) bool {
-	args := commandArgs(stmt)
+	args := commandArgs(stmt, "1")
 	if len(args) < 2 {
 		return false
 	}
@@ -195,40 +212,101 @@ func downloadToStdout(stmt *syntax.Stmt) bool {
 	}
 	switch path.Base(args[0]) {
 	case "curl":
-		for _, arg := range args[1:] {
-			if arg == "" || strings.HasPrefix(arg, "--output") || arg == "--remote-name" || arg == "--remote-name-all" ||
-				strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsAny(arg, "oOI") {
-				return false
-			}
-		}
-		return true
+		return curlToStdout(args[1:])
 	case "wget":
-		for index, arg := range args[1:] {
-			if arg == "--output-document=-" || strings.HasPrefix(arg, "-") && strings.HasSuffix(arg, "O-") ||
-				(arg == "-O" || arg == "--output-document") && index+2 < len(args) && args[index+2] == "-" {
-				return true
-			}
-		}
+		return wgetDestination(args[1:]) == "-"
 	}
 	return false
 }
 
+func curlToStdout(args []string) bool {
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			break
+		}
+		if arg == "" || arg == "--remote-name" || arg == "--remote-name-all" || arg == "--head" {
+			return false
+		}
+		if value, ok := strings.CutPrefix(arg, "--output="); ok {
+			if value != "-" {
+				return false
+			}
+			continue
+		}
+		if arg == "--output" {
+			index++
+			if index == len(args) || args[index] != "-" {
+				return false
+			}
+		} else if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
+			flags, value, output := strings.Cut(arg, "o")
+			if strings.ContainsAny(flags, "OI") {
+				return false
+			}
+			if output {
+				if value == "" {
+					index++
+					if index == len(args) {
+						return false
+					}
+					value = args[index]
+				}
+				if value != "-" {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func wgetDestination(args []string) string {
+	var destination string
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			break
+		}
+		if value, ok := strings.CutPrefix(arg, "--output-document="); ok {
+			destination = value
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
+			if _, value, ok := strings.Cut(arg, "O"); ok && value != "" {
+				destination = value
+				continue
+			}
+		}
+		if arg == "--output-document" ||
+			strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.HasSuffix(arg, "O") {
+			destination = ""
+			if index+1 < len(args) {
+				index++
+				destination = args[index]
+			}
+		}
+	}
+	return destination
+}
+
 func shellFromStdin(stmt *syntax.Stmt) bool {
-	args := commandArgs(stmt)
+	args := commandArgs(stmt, "0")
 	if len(args) == 0 || !isShell(path.Base(args[0])) {
 		return false
 	}
-	for _, arg := range args[1:] {
+	explicitStdin := false
+	for index, arg := range args[1:] {
 		if arg == "-" || arg == "--" {
-			return arg == "-"
+			return explicitStdin || index == len(args)-2
 		}
-		if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") ||
-			strings.ContainsAny(arg, "cOo") {
+		if !strings.HasPrefix(arg, "-") {
+			return explicitStdin
+		}
+		if strings.HasPrefix(arg, "--") || strings.ContainsAny(arg, "cOo") {
 			return false
 		}
-		if strings.Contains(arg, "s") {
-			return true
-		}
+		explicitStdin = explicitStdin || strings.Contains(arg, "s")
 	}
 	return true
 }
