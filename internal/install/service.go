@@ -41,6 +41,7 @@ type Service struct {
 	authorizer    Authorizer
 	mu            sync.Mutex
 	pending       map[string]Plan
+	senderCalls   map[string]map[*senderCall]struct{}
 	transfers     map[string]*aurTransfer
 	aurSlots      chan struct{}
 	transferSlots chan struct{}
@@ -54,7 +55,8 @@ func NewService(manager PackageManager, authorizer Authorizer) *Service {
 	shutdown, cancel := context.WithCancel(context.Background())
 	return &Service{
 		manager: manager, authorizer: authorizer, pending: make(map[string]Plan),
-		shutdown: shutdown, cancel: cancel,
+		senderCalls: make(map[string]map[*senderCall]struct{}),
+		shutdown:    shutdown, cancel: cancel,
 	}
 }
 

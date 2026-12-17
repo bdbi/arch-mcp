@@ -56,17 +56,30 @@ func (backend *busBackend) CheckAUR(ctx context.Context, name string) (Plan, err
 }
 
 func (backend *busBackend) StageAUR(ctx context.Context, recipe aurreview.Recipe, file, signature *os.File) (Plan, error) {
-	var address string
-	if err := backend.call(ctx, "OpenAURTransfer", &address, recipe.Name, recipe.Revision); err != nil {
+	pkg, err := sealAURFile(ctx, file, maxArtifactBytes)
+	if err != nil {
+		return Plan{}, err
+	}
+	defer pkg.Close()
+	var sig *os.File
+	if signature != nil {
+		sig, err = sealAURFile(ctx, signature, maxSignatureBytes)
+		if err != nil {
+			return Plan{}, err
+		}
+		defer sig.Close()
+	}
+	var offer transferOffer
+	if err := backend.call(ctx, "OpenAURTransfer", &offer, recipe.Name, recipe.Revision); err != nil {
 		return Plan{}, err
 	}
 	transferCtx, cancel := context.WithTimeout(ctx, transferLifetime)
 	defer cancel()
-	if err := sendAURFiles(transferCtx, address, 0, file, signature); err != nil {
+	if err := sendAURFiles(transferCtx, offer, 0, pkg, sig); err != nil {
 		return Plan{}, err
 	}
 	var plan Plan
-	err := backend.call(ctx, "StageAUR", &plan, address)
+	err = backend.call(ctx, "StageAUR", &plan, offer.Address)
 	return plan, err
 }
 
@@ -93,6 +106,8 @@ type busService struct {
 	service *Service
 }
 
+type senderCall struct{ cancel context.CancelFunc }
+
 func Export(conn *dbus.Conn, service *Service) error {
 	err := conn.AddMatchSignal(
 		dbus.WithMatchSender("org.freedesktop.DBus"),
@@ -112,7 +127,7 @@ func Export(conn *dbus.Conn, service *Service) error {
 					return
 				}
 				if sender, ok := disconnectedSender(signal); ok {
-					service.forget(sender)
+					service.disconnectSender(sender)
 				}
 			case <-conn.Context().Done():
 				return
@@ -160,8 +175,8 @@ func (server busService) OpenAURTransfer(sender dbus.Sender, name, revision stri
 	if err := server.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionUnixUser", 0, string(sender)).Store(&uid); err != nil {
 		return encodeBusResult(nil, errors.New("could not identify AUR artifact sender"))
 	}
-	address, err := server.service.openAURTransfer(ctx, string(sender), name, revision, uid)
-	return encodeBusResult(address, err)
+	offer, err := server.service.openAURTransfer(ctx, string(sender), name, revision, uid)
+	return encodeBusResult(offer, err)
 }
 
 func (server busService) StageAUR(sender dbus.Sender, address string) (string, *dbus.Error) {
@@ -182,34 +197,46 @@ func disconnectedSender(signal *dbus.Signal) (string, bool) {
 
 func (server busService) watchSender(sender string) (context.Context, func()) {
 	ctx, cancel := context.WithTimeout(server.conn.Context(), 3*time.Minute)
-	signals := make(chan *dbus.Signal, 8)
-	server.conn.Signal(signals)
+	done := server.service.trackSenderCall(sender, cancel)
 	var present bool
 	err := server.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, sender).Store(&present)
 	if err != nil || !present {
 		cancel()
 	}
-	go func() {
-		for {
-			select {
-			case signal, ok := <-signals:
-				if !ok {
-					return
-				}
-				if lost, ok := disconnectedSender(signal); ok && lost == sender {
-					cancel()
-					server.service.forget(sender)
-					return
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	return ctx, func() {
-		cancel()
-		server.conn.RemoveSignal(signals)
+	return ctx, done
+}
+
+func (service *Service) trackSenderCall(sender string, cancel context.CancelFunc) func() {
+	call := &senderCall{cancel: cancel}
+	service.mu.Lock()
+	calls := service.senderCalls[sender]
+	if calls == nil {
+		calls = make(map[*senderCall]struct{})
+		service.senderCalls[sender] = calls
 	}
+	calls[call] = struct{}{}
+	service.mu.Unlock()
+	return func() {
+		cancel()
+		service.mu.Lock()
+		defer service.mu.Unlock()
+		calls := service.senderCalls[sender]
+		delete(calls, call)
+		if len(calls) == 0 {
+			delete(service.senderCalls, sender)
+		}
+	}
+}
+
+func (service *Service) disconnectSender(sender string) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	for call := range service.senderCalls[sender] {
+		call.cancel()
+	}
+	delete(service.senderCalls, sender)
+	service.forgetLocked(sender)
+	service.forgetTransferLocked(sender)
 }
 
 func encodeBusResult(result any, err error) (string, *dbus.Error) {

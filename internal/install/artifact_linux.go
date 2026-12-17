@@ -24,11 +24,11 @@ func stageArtifact(ctx context.Context, file, signature *os.File) (_ *stagedArti
 		}
 	}()
 	hash := sha256.New()
-	if err := copyArtifact(ctx, file, artifact.path, 1<<30, hash); err != nil {
+	if err := copyArtifact(ctx, file, artifact.path, maxArtifactBytes, hash); err != nil {
 		return nil, err
 	}
 	if signature != nil {
-		if err := copyArtifact(ctx, signature, artifact.path+".sig", 1<<20, io.Discard); err != nil {
+		if err := copyArtifact(ctx, signature, artifact.path+".sig", maxSignatureBytes, io.Discard); err != nil {
 			return nil, err
 		}
 	}
@@ -51,15 +51,18 @@ func copyArtifact(ctx context.Context, source *os.File, path string, limit int64
 	}
 	reader := io.NewSectionReader(source, 0, info.Size())
 	writer := io.MultiWriter(destination, extra)
+	return errors.Join(copyArtifactBytes(ctx, reader, writer), destination.Close())
+}
+
+func copyArtifactBytes(ctx context.Context, reader *io.SectionReader, writer io.Writer) error {
 	var buffer [64 << 10]byte
 	var written int64
-	for written < info.Size() && ctx.Err() == nil {
+	for written < reader.Size() && ctx.Err() == nil {
 		n, readErr := reader.Read(buffer[:])
 		if n > 0 {
 			count, writeErr := writer.Write(buffer[:n])
 			if writeErr != nil {
-				_ = destination.Close()
-				return errors.New("could not stage AUR artifact")
+				return errors.New("could not copy AUR artifact")
 			}
 			written += int64(count)
 		}
@@ -67,11 +70,10 @@ func copyArtifact(ctx context.Context, source *os.File, path string, limit int64
 			break
 		}
 	}
-	closeErr := destination.Close()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if closeErr != nil || written != info.Size() {
+	if written != reader.Size() {
 		return errors.New("could not copy the full AUR artifact")
 	}
 	return nil

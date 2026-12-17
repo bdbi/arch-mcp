@@ -12,8 +12,6 @@ import (
 
 	"arch-mcp/internal/install"
 	"arch-mcp/internal/install/alpm"
-
-	"github.com/godbus/dbus/v5"
 )
 
 func main() {
@@ -36,7 +34,7 @@ func run(enableAUR bool) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("arch-mcp-install-helper requires root")
 	}
-	conn, err := dbus.ConnectSystemBus()
+	conn, err := install.ConnectHelperBus(context.Background())
 	if err != nil {
 		return err
 	}

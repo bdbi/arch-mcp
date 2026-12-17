@@ -11,14 +11,18 @@ import (
 
 var errTransferUnsupported = errors.New("AUR artifact transfers require Linux")
 
+func sealAURFile(context.Context, *os.File, int64) (*os.File, error) {
+	return nil, errTransferUnsupported
+}
+
 func openTransferSocket(string) (*net.UnixListener, error) {
 	return nil, errTransferUnsupported
 }
 
-func sendAURFiles(context.Context, string, uint32, *os.File, *os.File) error {
+func sendAURFiles(context.Context, transferOffer, uint32, *os.File, *os.File) error {
 	return errTransferUnsupported
 }
 
-func receiveAURFiles(context.Context, *net.UnixListener, uint32) (*os.File, *os.File, error) {
+func receiveAURFiles(context.Context, *net.UnixListener, uint32, string) (*os.File, *os.File, error) {
 	return nil, nil, errTransferUnsupported
 }

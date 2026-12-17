@@ -9,6 +9,11 @@ import (
 	"sync"
 )
 
+const (
+	maxArtifactBytes  = 1 << 30
+	maxSignatureBytes = 1 << 20
+)
+
 type stagedArtifact struct {
 	path, digest string
 	release      func()

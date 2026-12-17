@@ -2,24 +2,56 @@ package install
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+const artifactSeals = unix.F_SEAL_WRITE | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_SEAL
+
+func sealAURFile(ctx context.Context, source *os.File, limit int64) (*os.File, error) {
+	info, err := source.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limit {
+		return nil, errors.New("AUR artifact must be a regular file within the size limit")
+	}
+	fd, err := unix.MemfdCreate("arch-mcp-artifact", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), "AUR artifact snapshot")
+	defer file.Close()
+	reader := io.NewSectionReader(source, 0, info.Size())
+	if err := copyArtifactBytes(ctx, reader, file); err != nil {
+		return nil, err
+	}
+	if _, err := unix.FcntlInt(file.Fd(), unix.F_ADD_SEALS, artifactSeals); err != nil {
+		return nil, err
+	}
+	return os.Open(fmt.Sprintf("/proc/self/fd/%d", fd))
+}
+
+func isSealedArtifact(fd int) bool {
+	seals, err := unix.FcntlInt(uintptr(fd), unix.F_GET_SEALS, 0)
+	return err == nil && seals&artifactSeals == artifactSeals
+}
 
 func openTransferSocket(address string) (*net.UnixListener, error) {
 	return net.ListenUnix("unixpacket", &net.UnixAddr{Name: address, Net: "unixpacket"})
 }
 
-func sendAURFiles(ctx context.Context, address string, uid uint32, pkg, signature *os.File) error {
-	if !strings.HasPrefix(address, transferPrefix) {
+func sendAURFiles(ctx context.Context, offer transferOffer, uid uint32, pkg, signature *os.File) error {
+	if !strings.HasPrefix(offer.Address, transferPrefix) || offer.Key == "" {
 		return errors.New("invalid AUR artifact transfer address")
 	}
 	dialer := net.Dialer{}
-	socket, err := dialer.DialContext(ctx, "unixpacket", address)
+	socket, err := dialer.DialContext(ctx, "unixpacket", offer.Address)
 	if err != nil {
 		return err
 	}
@@ -37,36 +69,45 @@ func sendAURFiles(ctx context.Context, address string, uid uint32, pkg, signatur
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	_, _, err = conn.WriteMsgUnix([]byte{1}, unix.UnixRights(fds...), nil)
+	_, _, err = conn.WriteMsgUnix([]byte(offer.Key), unix.UnixRights(fds...), nil)
 	return err
 }
 
-func receiveAURFiles(ctx context.Context, listener *net.UnixListener, uid uint32) (*os.File, *os.File, error) {
+func receiveAURFiles(ctx context.Context, listener *net.UnixListener, uid uint32, key string) (*os.File, *os.File, error) {
 	defer listener.Close()
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
 	defer stop()
-	conn, err := listener.AcceptUnix()
-	if err != nil {
-		return nil, nil, err
+	for {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			return nil, nil, err
+		}
+		pkg, signature, err := readTransfer(ctx, conn, uid, key)
+		if err == nil {
+			return pkg, signature, nil
+		}
 	}
-	_ = listener.Close()
+}
+
+func readTransfer(ctx context.Context, conn *net.UnixConn, uid uint32, key string) (*os.File, *os.File, error) {
 	defer conn.Close()
 	if err := checkTransferPeer(conn, uid); err != nil {
 		return nil, nil, err
 	}
 	stopRead := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopRead()
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return nil, nil, err
 	}
-	var data [1]byte
+	data := make([]byte, len(key))
 	// Linux caps SCM_RIGHTS at 253 descriptors per message.
 	oob := make([]byte, unix.CmsgSpace(253*4))
 	var size, oobSize, flags int
 	var readErr error
 	if err := raw.Read(func(fd uintptr) bool {
-		size, oobSize, flags, _, readErr = unix.Recvmsg(int(fd), data[:], oob, unix.MSG_CMSG_CLOEXEC)
+		size, oobSize, flags, _, readErr = unix.Recvmsg(int(fd), data, oob, unix.MSG_CMSG_CLOEXEC)
 		return readErr != unix.EAGAIN && readErr != unix.EINTR
 	}); err != nil {
 		return nil, nil, err
@@ -81,7 +122,13 @@ func receiveAURFiles(ctx context.Context, listener *net.UnixListener, uid uint32
 		err = errors.Join(err, rightsErr)
 		fds = append(fds, rights...)
 	}
-	if err != nil || size != 1 || data[0] != 1 || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 ||
+	for _, fd := range fds {
+		if !isSealedArtifact(fd) {
+			err = errors.New("AUR transfer requires sealed in-memory files")
+		}
+	}
+	if err != nil || size != len(key) || subtle.ConstantTimeCompare(data, []byte(key)) != 1 ||
+		flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 ||
 		len(fds) < 1 || len(fds) > 2 {
 		for _, fd := range fds {
 			_ = unix.Close(fd)

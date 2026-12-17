@@ -18,47 +18,53 @@ const (
 type aurTransfer struct {
 	listener  *net.UnixListener
 	timer     *time.Timer
+	key       string
 	name      string
 	revision  string
 	uid       uint32
 	expiresAt time.Time
 }
 
-func (service *Service) openAURTransfer(ctx context.Context, sender, name, revision string, uid uint32) (string, error) {
+type transferOffer struct {
+	Address string
+	Key     string
+}
+
+func (service *Service) openAURTransfer(ctx context.Context, sender, name, revision string, uid uint32) (transferOffer, error) {
 	ctx, done, err := service.beginRequest(ctx)
 	if err != nil {
-		return "", err
+		return transferOffer{}, err
 	}
 	defer done()
 	if !aurreview.ValidRevision(revision) {
-		return "", errors.New("invalid AUR revision")
+		return transferOffer{}, errors.New("invalid AUR revision")
 	}
 	if _, err := service.checkAUR(ctx, sender, name); err != nil {
-		return "", err
+		return transferOffer{}, err
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	if service.stopping {
-		return "", errStopping
+		return transferOffer{}, errStopping
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return transferOffer{}, err
 	}
 	service.forgetTransferLocked(sender)
 	select {
 	case service.transferSlots <- struct{}{}:
 	default:
-		return "", errors.New("too many AUR artifact transfers")
+		return transferOffer{}, errors.New("too many AUR artifact transfers")
 	}
 	address := transferPrefix + rand.Text()
 	listener, err := openTransferSocket(address)
 	if err != nil {
 		<-service.transferSlots
-		return "", err
+		return transferOffer{}, err
 	}
 	transfer := &aurTransfer{
 		listener: listener, name: name, revision: revision, uid: uid,
-		expiresAt: time.Now().Add(transferLifetime),
+		expiresAt: time.Now().Add(transferLifetime), key: rand.Text(),
 	}
 	transfer.timer = time.AfterFunc(time.Until(transfer.expiresAt), func() {
 		service.mu.Lock()
@@ -68,7 +74,7 @@ func (service *Service) openAURTransfer(ctx context.Context, sender, name, revis
 		}
 	})
 	service.transfers[sender] = transfer
-	return address, nil
+	return transferOffer{Address: address, Key: transfer.key}, nil
 }
 
 func (service *Service) stageAURTransfer(ctx context.Context, sender, address string) (Plan, error) {
@@ -96,7 +102,7 @@ func (service *Service) stageAURTransfer(ctx context.Context, sender, address st
 
 	receiveCtx, cancel := context.WithDeadline(ctx, transfer.expiresAt)
 	defer cancel()
-	pkg, signature, err := receiveAURFiles(receiveCtx, transfer.listener, transfer.uid)
+	pkg, signature, err := receiveAURFiles(receiveCtx, transfer.listener, transfer.uid, transfer.key)
 	if err != nil {
 		return Plan{}, err
 	}
