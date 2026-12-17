@@ -3,7 +3,6 @@ package aurreview
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -121,14 +120,6 @@ func readTreeEntry(ctx context.Context, dir, entry string, remaining int) (File,
 		return File{}, fmt.Sprintf("%q: not UTF-8 text", name)
 	}
 	return File{Path: name, Text: string(content)}, ""
-}
-
-func objectID(id string) bool {
-	if len(id) != 40 && len(id) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil && id == strings.ToLower(id)
 }
 
 func runGit(ctx context.Context, dir string, limit int, arguments ...string) ([]byte, error) {
