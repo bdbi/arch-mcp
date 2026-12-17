@@ -24,5 +24,6 @@ func newServer() *mcp.Server {
 	client := arch.NewClient()
 	arch.RegisterWiki(server, client)
 	arch.RegisterOfficialPackages(server, client)
+	arch.RegisterAUR(server, client)
 	return server
 }
