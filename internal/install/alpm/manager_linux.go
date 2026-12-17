@@ -111,7 +111,7 @@ type transaction struct {
 }
 
 func (manager *Manager) Prepare(ctx context.Context, name string) (install.Plan, error) {
-	tx, err := manager.prepare(ctx, name, C.ALPM_TRANS_FLAG_NOLOCK)
+	tx, err := manager.prepare(ctx, name, "", C.ALPM_TRANS_FLAG_NOLOCK, false)
 	if err != nil {
 		return install.Plan{}, err
 	}
@@ -120,10 +120,30 @@ func (manager *Manager) Prepare(ctx context.Context, name string) (install.Plan,
 }
 
 func (manager *Manager) PrepareLocked(ctx context.Context, name string) (install.Transaction, error) {
-	return manager.prepare(ctx, name, 0)
+	return manager.prepare(ctx, name, "", 0, false)
 }
 
-func (manager *Manager) prepare(ctx context.Context, name string, flags C.int) (_ *transaction, err error) {
+func (manager *Manager) PrepareLocal(ctx context.Context, name, path string, locked bool) (install.Transaction, error) {
+	if path == "" {
+		return nil, errors.New("missing local package path")
+	}
+	var flags C.int = C.ALPM_TRANS_FLAG_NOLOCK
+	if locked {
+		flags = 0
+	}
+	return manager.prepare(ctx, name, path, flags, false)
+}
+
+func (manager *Manager) LocalStatus(ctx context.Context, name string) (install.Plan, error) {
+	tx, err := manager.prepare(ctx, name, "", C.ALPM_TRANS_FLAG_NOLOCK, true)
+	if err != nil {
+		return install.Plan{}, err
+	}
+	defer tx.Close()
+	return tx.Plan(), nil
+}
+
+func (manager *Manager) prepare(ctx context.Context, name, localPath string, flags C.int, lookupOnly bool) (_ *transaction, err error) {
 	select {
 	case manager.gate <- struct{}{}:
 	case <-ctx.Done():
@@ -159,11 +179,17 @@ func (manager *Manager) prepare(ctx context.Context, name string, flags C.int) (
 	}
 	// libalpm initializes GPGME's keyring path once per process.
 	manager.gpgDir = gpgDir
+	if lookupOnly {
+		targetName := C.CString(name)
+		defer C.free(unsafe.Pointer(targetName))
+		tx.recordInstalled(targetName)
+		return tx, nil
+	}
 	if C.alpm_trans_init(tx.handle, flags) != 0 {
 		return nil, tx.error("start")
 	}
 	tx.active = true
-	if err := tx.preparePackage(name); err != nil {
+	if err := tx.preparePackage(name, localPath); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -195,6 +221,13 @@ func (tx *transaction) open(config configuration) error {
 	}
 	if C.alpm_option_set_default_siglevel(tx.handle, C.int(level)) != 0 {
 		return tx.error("configure signatures")
+	}
+	localSignatures, err := signatureFlags(config.options, "LocalFileSigLevel", level)
+	if err != nil {
+		return err
+	}
+	if C.alpm_option_set_local_file_siglevel(tx.handle, C.int(localSignatures)) != 0 {
+		return tx.error("configure local file signatures")
 	}
 	for _, option := range config.options {
 		if err := tx.applyOption(option); err != nil {
@@ -307,24 +340,28 @@ func repositoryUsage(value string) (C.int, error) {
 	return usage, nil
 }
 
-func (tx *transaction) preparePackage(name string) error {
-	targetName := C.CString(name)
-	defer C.free(unsafe.Pointer(targetName))
+func (tx *transaction) recordInstalled(targetName *C.char) bool {
 	local := C.alpm_get_localdb(tx.handle)
 	if installed := C.alpm_db_get_pkg(local, targetName); installed != nil {
 		tx.plan.Target = describePackage(installed)
 		tx.plan.AlreadyInstalled = true
-		return nil
+		return true
 	}
-	target := tx.findTarget(targetName)
-	if target == nil {
-		return fmt.Errorf("%w: package not found in configured official repositories", install.ErrPlanInvalidated)
+	return false
+}
+
+func (tx *transaction) preparePackage(name, localPath string) error {
+	targetName := C.CString(name)
+	defer C.free(unsafe.Pointer(targetName))
+	if tx.recordInstalled(targetName) {
+		return nil
 	}
 	if C.valid_repository_files(tx.handle) == 0 {
 		return errors.New("invalid package filename in official repository database")
 	}
-	if C.alpm_add_pkg(tx.handle, target) != 0 {
-		return tx.error("prepare")
+	target, err := tx.addTarget(name, targetName, localPath)
+	if err != nil {
+		return err
 	}
 	if C.prepare_or_commit(tx.handle, 0) != 0 {
 		switch C.alpm_errno(tx.handle) {
@@ -338,19 +375,49 @@ func (tx *transaction) preparePackage(name string) error {
 		return fmt.Errorf("%w: installation requires an interactive package choice or removal", install.ErrPlanInvalidated)
 	}
 	tx.plan.Target = describePackage(target)
+	local := C.alpm_get_localdb(tx.handle)
 	for item := C.alpm_trans_get_add(tx.handle); item != nil; item = item.next {
 		pkg := (*C.alpm_pkg_t)(item.data)
 		if C.alpm_db_get_pkg(local, C.alpm_pkg_get_name(pkg)) != nil {
 			return fmt.Errorf("%w: installation requires updating a package that is already installed", install.ErrPlanInvalidated)
 		}
 		entry := describePackage(pkg)
-		if !validMetadata(entry) {
+		isAURTarget := localPath != "" && pkg == target && entry == tx.plan.Target && entry.Repository == "aur"
+		if !validMetadata(entry) || !isAURTarget && !isOfficial(entry.Repository) {
 			return errors.New("invalid package metadata in transaction")
 		}
 		tx.plan.Additions = append(tx.plan.Additions, entry)
 	}
 	slices.SortFunc(tx.plan.Additions, func(a, b install.Package) int { return strings.Compare(a.Name, b.Name) })
 	return nil
+}
+
+func (tx *transaction) addTarget(name string, targetName *C.char, localPath string) (*C.alpm_pkg_t, error) {
+	if localPath == "" {
+		target := tx.findTarget(targetName)
+		if target == nil {
+			return nil, fmt.Errorf("%w: package not found in configured official repositories", install.ErrPlanInvalidated)
+		}
+		if C.alpm_add_pkg(tx.handle, target) != 0 {
+			return nil, tx.error("prepare")
+		}
+		return target, nil
+	}
+	file := C.CString(localPath)
+	defer C.free(unsafe.Pointer(file))
+	var target *C.alpm_pkg_t
+	if C.alpm_pkg_load(tx.handle, file, 1, C.alpm_option_get_local_file_siglevel(tx.handle), &target) != 0 {
+		return nil, tx.error("load local package")
+	}
+	if C.GoString(C.alpm_pkg_get_name(target)) != name {
+		C.alpm_pkg_free(target)
+		return nil, errors.New("local package name does not match the requested AUR package")
+	}
+	if C.alpm_add_pkg(tx.handle, target) != 0 {
+		C.alpm_pkg_free(target)
+		return nil, tx.error("prepare local package")
+	}
+	return target, nil
 }
 
 func (tx *transaction) findTarget(name *C.char) *C.alpm_pkg_t {
@@ -367,16 +434,20 @@ func (tx *transaction) findTarget(name *C.char) *C.alpm_pkg_t {
 }
 
 func describePackage(pkg *C.alpm_pkg_t) install.Package {
+	repository := "aur"
+	if db := C.alpm_pkg_get_db(pkg); db != nil {
+		repository = C.GoString(C.alpm_db_get_name(db))
+	}
 	return install.Package{
 		Name:         C.GoString(C.alpm_pkg_get_name(pkg)),
 		Version:      C.GoString(C.alpm_pkg_get_version(pkg)),
-		Repository:   C.GoString(C.alpm_db_get_name(C.alpm_pkg_get_db(pkg))),
+		Repository:   repository,
 		Architecture: C.GoString(C.alpm_pkg_get_arch(pkg)),
 	}
 }
 
 func validMetadata(pkg install.Package) bool {
-	return pkgname.Valid(pkg.Name) && isOfficial(pkg.Repository) && pkg.Architecture != "" &&
+	return pkgname.Valid(pkg.Name) && pkg.Architecture != "" &&
 		pkg.Version != "" && strings.IndexFunc(pkg.Version+pkg.Architecture, unicode.IsControl) == -1
 }
 

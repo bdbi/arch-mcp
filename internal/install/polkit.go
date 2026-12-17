@@ -13,6 +13,7 @@ const (
 	polkitName = "org.freedesktop.PolicyKit1"
 	polkitPath = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
 	actionID   = "org.archmcp.install.official"
+	aurAction  = "org.archmcp.install.aur"
 )
 
 type polkitSubject struct {
@@ -33,21 +34,41 @@ func NewPolkit(conn *dbus.Conn) Polkit {
 }
 
 func (polkit Polkit) Authorize(ctx context.Context, sender string, target Package) error {
+	return polkit.authorize(ctx, sender, actionID, fmt.Sprintf("Install %s %s from %s?", target.Name, target.Version, target.Repository))
+}
+
+func (polkit Polkit) AuthorizeArtifact(ctx context.Context, sender string, target Package, digest string) error {
+	return polkit.authorize(ctx, sender, aurAction,
+		fmt.Sprintf("Install local AUR package %s %s? SHA-256: %s", target.Name, target.Version, digest))
+}
+
+func (polkit Polkit) Check(ctx context.Context, sender string, target Package) error {
+	return polkit.challenge(ctx, sender, aurAction, fmt.Sprintf("Install local AUR package %s?", target.Name))
+}
+
+func (polkit Polkit) challenge(ctx context.Context, sender, action, message string) error {
 	subject := polkitSubject{Kind: "system-bus-name", Details: map[string]dbus.Variant{"name": dbus.MakeVariant(sender)}}
-	details := map[string]string{"polkit.message": fmt.Sprintf("Install %s %s from %s?", target.Name, target.Version, target.Repository)}
-	cancelID := rand.Text()
 	var decision polkitDecision
 	err := polkit.authority.CallWithContext(ctx, polkitName+".Authority.CheckAuthorization", 0,
-		subject, actionID, details, uint32(0), cancelID).Store(&decision)
+		subject, action, map[string]string{"polkit.message": message}, uint32(0), rand.Text()).Store(&decision)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil || decision.Authorized || !decision.Challenge || retainedAuthorization(decision) {
 		return errNotAuthorized
 	}
-	decision = polkitDecision{}
-	err = polkit.authority.CallWithContext(ctx, polkitName+".Authority.CheckAuthorization", 0,
-		subject, actionID, details, uint32(1), cancelID).Store(&decision)
+	return nil
+}
+
+func (polkit Polkit) authorize(ctx context.Context, sender, action, message string) error {
+	if err := polkit.challenge(ctx, sender, action, message); err != nil {
+		return err
+	}
+	subject := polkitSubject{Kind: "system-bus-name", Details: map[string]dbus.Variant{"name": dbus.MakeVariant(sender)}}
+	cancelID := rand.Text()
+	var decision polkitDecision
+	err := polkit.authority.CallWithContext(ctx, polkitName+".Authority.CheckAuthorization", 0,
+		subject, action, map[string]string{"polkit.message": message}, uint32(1), cancelID).Store(&decision)
 	if ctx.Err() != nil {
 		cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

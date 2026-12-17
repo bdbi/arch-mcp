@@ -74,9 +74,20 @@ func isOfficial(name string) bool {
 
 // libalpm uses the same four signature flags for packages and databases, at different offsets.
 func signatureLevel(settings []setting, defaults int) (int, error) {
+	level, err := signatureFlags(settings, "SigLevel", defaults)
+	if err != nil {
+		return 0, err
+	}
+	if level&15 != 1 {
+		return 0, errors.New("installation requires trusted package signatures")
+	}
+	return level, nil
+}
+
+func signatureFlags(settings []setting, key string, defaults int) (int, error) {
 	level := defaults
 	for _, entry := range settings {
-		if entry.key != "SigLevel" {
+		if entry.key != key {
 			continue
 		}
 		offset := 0
@@ -102,9 +113,6 @@ func signatureLevel(settings []setting, defaults int) (int, error) {
 		default:
 			return 0, fmt.Errorf("unsupported pacman signature setting %q", entry.value)
 		}
-	}
-	if level&15 != 1 {
-		return 0, errors.New("installation requires trusted package signatures")
 	}
 	return level, nil
 }

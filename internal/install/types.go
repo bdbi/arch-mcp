@@ -2,7 +2,10 @@ package install
 
 import (
 	"context"
+	"os"
 	"time"
+
+	"arch-mcp/internal/aurreview"
 )
 
 type Package struct {
@@ -18,6 +21,10 @@ type Plan struct {
 	Additions        []Package
 	AlreadyInstalled bool
 	ExpiresAt        time.Time
+	Revision         string
+	ArtifactSHA256   string
+	staged           *stagedArtifact
+	timer            *time.Timer
 }
 
 type Result struct {
@@ -29,4 +36,10 @@ type Backend interface {
 	Prepare(context.Context, string) (Plan, error)
 	Apply(context.Context, string) (Result, error)
 	Close() error
+}
+
+type AURBackend interface {
+	Backend
+	CheckAUR(context.Context, string) (Plan, error)
+	StageAUR(context.Context, aurreview.Recipe, *os.File, *os.File) (Plan, error)
 }

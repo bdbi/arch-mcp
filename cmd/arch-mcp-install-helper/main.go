@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -16,13 +17,15 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	enableAUR := flag.Bool("enable-aur-install", false, "Allow authorized installation of staged AUR packages.")
+	flag.Parse()
+	if err := run(*enableAUR); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(enableAUR bool) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("arch-mcp-install-helper requires root")
 	}
@@ -34,6 +37,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	service := install.NewService(alpm.NewManager(), install.NewPolkit(conn))
+	if enableAUR {
+		service.EnableAUR()
+	}
 	if err := install.Export(conn, service); err != nil {
 		return err
 	}

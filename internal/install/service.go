@@ -41,6 +41,7 @@ type Service struct {
 	authorizer Authorizer
 	mu         sync.Mutex
 	pending    map[string]Plan
+	aurSlots   chan struct{}
 	stopping   bool
 	commits    sync.WaitGroup
 }
@@ -61,6 +62,10 @@ func (service *Service) Prepare(ctx context.Context, sender, name string) (Plan,
 	if err != nil {
 		return Plan{}, err
 	}
+	return service.publish(ctx, sender, plan)
+}
+
+func (service *Service) publish(ctx context.Context, sender string, plan Plan) (Plan, error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	if service.stopping {
@@ -77,8 +82,19 @@ func (service *Service) Prepare(ctx context.Context, sender, name string) (Plan,
 	plan.ExpiresAt = now.Add(authorizationWindow)
 	for id, pending := range service.pending {
 		if !now.Before(pending.ExpiresAt) {
-			delete(service.pending, id)
+			service.forgetLocked(id)
 		}
+	}
+	service.forgetLocked(sender)
+	if plan.staged != nil {
+		token := plan.Token
+		plan.timer = time.AfterFunc(authorizationWindow, func() {
+			service.mu.Lock()
+			defer service.mu.Unlock()
+			if service.pending[sender].Token == token {
+				service.forgetLocked(sender)
+			}
+		})
 	}
 	service.pending[sender] = plan
 	return plan, nil
@@ -89,30 +105,34 @@ func (service *Service) Apply(ctx context.Context, sender, token string) (Result
 	if !ok {
 		return Result{}, errInvalidPlan
 	}
+	started := false
+	defer func() {
+		plan.staged.Close()
+		if started {
+			service.commits.Done()
+		}
+	}()
 	ctx, cancel := context.WithDeadline(ctx, plan.ExpiresAt)
 	defer cancel()
-	if err := service.authorizer.Authorize(ctx, sender, plan.Target); err != nil {
+	if err := service.authorize(ctx, sender, plan); err != nil {
 		return Result{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	tx, err := service.manager.PrepareLocked(ctx, plan.Target.Name)
+	tx, err := service.prepareLocked(ctx, plan)
 	if errors.Is(err, ErrPlanInvalidated) {
 		return Result{}, errTransactionChanged
 	}
 	if err != nil {
 		return Result{}, err
 	}
-	started := false
-	defer func() {
-		if started {
-			service.commits.Done()
-		}
-	}()
 	defer tx.Close()
 	current := tx.Plan()
 	if current.AlreadyInstalled || current.Target != plan.Target || !slices.Equal(current.Additions, plan.Additions) {
+		return Result{}, errTransactionChanged
+	}
+	if plan.staged != nil && !plan.staged.matchesDigest() {
 		return Result{}, errTransactionChanged
 	}
 	if err := service.beginCommit(ctx); err != nil {
@@ -123,6 +143,20 @@ func (service *Service) Apply(ctx context.Context, sender, token string) (Result
 		return Result{}, err
 	}
 	return Result{Status: "installed", Package: current.Target}, nil
+}
+
+func (service *Service) authorize(ctx context.Context, sender string, plan Plan) error {
+	if plan.staged == nil {
+		return service.authorizer.Authorize(ctx, sender, plan.Target)
+	}
+	return service.authorizer.(authorizationChecker).AuthorizeArtifact(ctx, sender, plan.Target, plan.ArtifactSHA256)
+}
+
+func (service *Service) prepareLocked(ctx context.Context, plan Plan) (Transaction, error) {
+	if plan.staged == nil {
+		return service.manager.PrepareLocked(ctx, plan.Target.Name)
+	}
+	return service.manager.(localPackageManager).PrepareLocal(ctx, plan.Target.Name, plan.staged.path, true)
 }
 
 func (service *Service) beginCommit(ctx context.Context) error {
@@ -141,7 +175,9 @@ func (service *Service) beginCommit(ctx context.Context) error {
 func (service *Service) Shutdown() {
 	service.mu.Lock()
 	service.stopping = true
-	clear(service.pending)
+	for sender := range service.pending {
+		service.forgetLocked(sender)
+	}
 	service.mu.Unlock()
 	service.commits.Wait()
 }
@@ -154,11 +190,27 @@ func (service *Service) consume(sender, token string) (Plan, bool) {
 		return Plan{}, false
 	}
 	delete(service.pending, sender)
-	return plan, time.Now().Before(plan.ExpiresAt)
+	if plan.timer != nil {
+		plan.timer.Stop()
+	}
+	if !time.Now().Before(plan.ExpiresAt) {
+		plan.staged.Close()
+		return Plan{}, false
+	}
+	return plan, true
 }
 
 func (service *Service) forget(sender string) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
+	service.forgetLocked(sender)
+}
+
+func (service *Service) forgetLocked(sender string) {
+	plan := service.pending[sender]
 	delete(service.pending, sender)
+	if plan.timer != nil {
+		plan.timer.Stop()
+	}
+	plan.staged.Close()
 }
