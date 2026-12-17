@@ -1,0 +1,139 @@
+package install
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+)
+
+const (
+	busName = "org.archmcp.Install1"
+	busPath = dbus.ObjectPath("/org/archmcp/Install1")
+)
+
+type busBackend struct{ conn *dbus.Conn }
+
+func OpenSystemBus(ctx context.Context) (Backend, error) {
+	conn, err := dbus.ConnectSystemBus(dbus.WithContext(ctx))
+	if err != nil {
+		return nil, errors.New("installation service unavailable: could not connect to the system bus")
+	}
+	return &busBackend{conn: conn}, nil
+}
+
+func (backend *busBackend) Prepare(ctx context.Context, name string) (Plan, error) {
+	var plan Plan
+	err := backend.call(ctx, "Prepare", name, &plan)
+	return plan, err
+}
+
+func (backend *busBackend) Apply(ctx context.Context, token string) (Result, error) {
+	var result Result
+	err := backend.call(ctx, "Apply", token, &result)
+	return result, err
+}
+
+func (backend *busBackend) Close() error { return backend.conn.Close() }
+
+func (backend *busBackend) call(ctx context.Context, method, argument string, output any) error {
+	var encoded string
+	err := backend.conn.Object(busName, busPath).CallWithContext(ctx, busName+"."+method, 0, argument).Store(&encoded)
+	if err != nil {
+		var busErr dbus.Error
+		if errors.As(err, &busErr) && busErr.Name == busName+".Error" && len(busErr.Body) == 1 {
+			if message, ok := busErr.Body[0].(string); ok {
+				return errors.New(message)
+			}
+		}
+		return errors.New("installation service unavailable or request interrupted")
+	}
+	if err := json.Unmarshal([]byte(encoded), output); err != nil {
+		return errors.New("invalid response from installation service")
+	}
+	return nil
+}
+
+type busService struct {
+	conn    *dbus.Conn
+	service *Service
+}
+
+func Export(conn *dbus.Conn, service *Service) error {
+	err := conn.AddMatchSignal(
+		dbus.WithMatchSender("org.freedesktop.DBus"),
+		dbus.WithMatchInterface("org.freedesktop.DBus"),
+		dbus.WithMatchMember("NameOwnerChanged"),
+	)
+	if err != nil {
+		return err
+	}
+	if err := conn.Export(busService{conn, service}, busPath, busName); err != nil {
+		return err
+	}
+	reply, err := conn.RequestName(busName, dbus.NameFlagDoNotQueue)
+	if err != nil {
+		return err
+	}
+	if reply != dbus.RequestNameReplyPrimaryOwner {
+		return errors.New("installation service name is already in use")
+	}
+	return nil
+}
+
+func (server busService) Prepare(sender dbus.Sender, name string) (string, *dbus.Error) {
+	ctx, done := server.watchSender(string(sender))
+	defer done()
+	plan, err := server.service.Prepare(ctx, string(sender), name)
+	return encodeBusResult(plan, err)
+}
+
+func (server busService) Apply(sender dbus.Sender, token string) (string, *dbus.Error) {
+	ctx, done := server.watchSender(string(sender))
+	defer done()
+	result, err := server.service.Apply(ctx, string(sender), token)
+	return encodeBusResult(result, err)
+}
+
+func (server busService) watchSender(sender string) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	signals := make(chan *dbus.Signal, 8)
+	server.conn.Signal(signals)
+	var present bool
+	err := server.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, sender).Store(&present)
+	if err != nil || !present {
+		cancel()
+	}
+	go func() {
+		for {
+			select {
+			case signal, ok := <-signals:
+				if !ok || signal.Sender == "org.freedesktop.DBus" && signal.Name == "org.freedesktop.DBus.NameOwnerChanged" &&
+					len(signal.Body) == 3 && signal.Body[0] == sender && signal.Body[2] == "" {
+					cancel()
+					server.service.forget(sender)
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ctx, func() {
+		cancel()
+		server.conn.RemoveSignal(signals)
+	}
+}
+
+func encodeBusResult(result any, err error) (string, *dbus.Error) {
+	if err != nil {
+		return "", dbus.NewError(busName+".Error", []any{err.Error()})
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return "", dbus.NewError(busName+".Error", []any{"could not encode installation result"})
+	}
+	return string(encoded), nil
+}
