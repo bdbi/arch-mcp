@@ -13,7 +13,8 @@ var errAURDisabled = errors.New("AUR installation is disabled in the system help
 
 type localPackageManager interface {
 	LocalStatus(context.Context, string) (Plan, error)
-	PrepareLocal(context.Context, string, string, bool) (Transaction, error)
+	PreviewLocal(context.Context, string, string) (Plan, error)
+	PrepareLocalLocked(context.Context, string, string) (Transaction, error)
 }
 
 type authorizationChecker interface {
@@ -87,12 +88,10 @@ func (service *Service) StageAUR(ctx context.Context, sender, name, revision str
 			artifact.Close()
 		}
 	}()
-	tx, err := manager.PrepareLocal(ctx, name, artifact.path, false)
+	plan, err := manager.PreviewLocal(ctx, name, artifact.path)
 	if err != nil {
 		return Plan{}, err
 	}
-	plan := tx.Plan()
-	_ = tx.Close()
 	if plan.AlreadyInstalled {
 		return plan, nil
 	}

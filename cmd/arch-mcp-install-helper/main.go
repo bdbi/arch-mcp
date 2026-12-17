@@ -17,6 +17,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--preview-aur" {
+		if err := alpm.RunLocalPreview(os.Stdin, os.Stdout, os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	enableAUR := flag.Bool("enable-aur-install", false, "Allow authorized installation of staged AUR packages.")
 	flag.Parse()
 	if err := run(*enableAUR); err != nil {

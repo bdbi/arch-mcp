@@ -123,15 +123,20 @@ func (manager *Manager) PrepareLocked(ctx context.Context, name string) (install
 	return manager.prepare(ctx, name, "", 0, false)
 }
 
-func (manager *Manager) PrepareLocal(ctx context.Context, name, path string, locked bool) (install.Transaction, error) {
+func (manager *Manager) PrepareLocalLocked(ctx context.Context, name, path string) (install.Transaction, error) {
 	if path == "" {
 		return nil, errors.New("missing local package path")
 	}
-	var flags C.int = C.ALPM_TRANS_FLAG_NOLOCK
-	if locked {
-		flags = 0
+	return manager.prepare(ctx, name, path, 0, false)
+}
+
+func (manager *Manager) previewLocal(name, path string) (install.Plan, error) {
+	tx, err := manager.prepare(context.Background(), name, path, C.ALPM_TRANS_FLAG_NOLOCK, false)
+	if err != nil {
+		return install.Plan{}, err
 	}
-	return manager.prepare(ctx, name, path, flags, false)
+	defer tx.Close()
+	return tx.Plan(), nil
 }
 
 func (manager *Manager) LocalStatus(ctx context.Context, name string) (install.Plan, error) {

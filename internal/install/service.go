@@ -183,7 +183,7 @@ func (service *Service) prepareLocked(ctx context.Context, plan Plan) (Transacti
 	if plan.staged == nil {
 		return service.manager.PrepareLocked(ctx, plan.Target.Name)
 	}
-	return service.manager.(localPackageManager).PrepareLocal(ctx, plan.Target.Name, plan.staged.path, true)
+	return service.manager.(localPackageManager).PrepareLocalLocked(ctx, plan.Target.Name, plan.staged.path)
 }
 
 func (service *Service) beginCommit(ctx context.Context) error {
