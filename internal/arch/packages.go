@@ -65,6 +65,10 @@ func (client *Client) searchOfficialPackages(ctx context.Context, query string) 
 	records := response.Results[:min(len(response.Results), maxResults)]
 	results := make([]officialPackage, 0, len(records))
 	for _, record := range records {
+		if record.Name == "" || record.Version == "" || record.Release == "" || record.Epoch < 0 ||
+			record.Repository == "" || record.Architecture == "" {
+			return officialSearchOutput{}, errors.New("official package search returned incomplete or invalid metadata")
+		}
 		results = append(results, record.result())
 	}
 	return officialSearchOutput{Results: results}, nil

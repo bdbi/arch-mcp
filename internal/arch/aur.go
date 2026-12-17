@@ -1,10 +1,12 @@
 package arch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"mime"
+	"net/http"
 	"net/url"
 	"strings"
 	"unicode/utf8"
@@ -102,8 +104,8 @@ func (client *Client) searchAUR(ctx context.Context, query string) (aurSearchOut
 	records = records[:min(len(records), maxResults)]
 	results := make([]aurPackage, 0, len(records))
 	for _, record := range records {
-		if !pkgname.Valid(record.Name) || !pkgname.Valid(record.PackageBase) {
-			return aurSearchOutput{}, errors.New("AUR returned an invalid package name or package base")
+		if !pkgname.Valid(record.Name) || !pkgname.Valid(record.PackageBase) || strings.TrimSpace(record.Version) == "" {
+			return aurSearchOutput{}, errors.New("AUR returned incomplete or invalid package metadata")
 		}
 		results = append(results, record.result())
 	}
@@ -130,7 +132,9 @@ func (client *Client) readAURPKGBUILD(ctx context.Context, name string) (aurPKGB
 		return aurPKGBUILDOutput{}, err
 	}
 	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil || mediaType != "text/plain" || !utf8.Valid(body) {
+	probe := bytes.TrimSpace(bytes.TrimPrefix(body, []byte("\ufeff")))
+	if err != nil || mediaType != "text/plain" || !utf8.Valid(body) ||
+		strings.HasPrefix(http.DetectContentType(probe), "text/html") {
 		return aurPKGBUILDOutput{}, errors.New("AUR did not return a text/plain UTF-8 PKGBUILD")
 	}
 	return aurPKGBUILDOutput{
@@ -154,6 +158,9 @@ func (client *Client) lookupAURPackage(ctx context.Context, name string) (aurPac
 		if record.Name == name {
 			if !pkgname.Valid(record.PackageBase) {
 				return aurPackageRecord{}, errors.New("AUR returned an invalid package base")
+			}
+			if strings.TrimSpace(record.Version) == "" {
+				return aurPackageRecord{}, errors.New("AUR did not return a package version")
 			}
 			return record, nil
 		}

@@ -51,7 +51,10 @@ type wikiResponse struct {
 			Invalid   bool
 			Revisions []struct {
 				Slots struct {
-					Main struct{ Content *string }
+					Main struct {
+						ContentModel string `json:"contentmodel"`
+						Content      *string
+					}
 				}
 			}
 		}
@@ -89,8 +92,14 @@ func (client *Client) searchWiki(ctx context.Context, query string) (wikiSearchO
 		return wikiSearchOutput{}, err
 	}
 	matches := response.Query.Search
+	if matches == nil {
+		return wikiSearchOutput{}, errors.New("invalid Arch Wiki response: missing search results")
+	}
 	results := make([]wikiLink, 0, min(len(matches), maxResults))
 	for _, match := range matches[:min(len(matches), maxResults)] {
+		if strings.TrimSpace(match.Title) == "" {
+			return wikiSearchOutput{}, errors.New("invalid Arch Wiki response: missing article title")
+		}
 		results = append(results, wikiSource(match.Title))
 	}
 	return wikiSearchOutput{Results: results}, nil
@@ -102,7 +111,7 @@ func (client *Client) readWiki(ctx context.Context, title string) (wikiReadOutpu
 	}
 	response, err := client.getWiki(ctx, url.Values{
 		"prop":          {"revisions"},
-		"rvprop":        {"content"},
+		"rvprop":        {"content|contentmodel"},
 		"rvslots":       {"main"},
 		"redirects":     {"1"},
 		"formatversion": {"2"},
@@ -112,14 +121,24 @@ func (client *Client) readWiki(ctx context.Context, title string) (wikiReadOutpu
 		return wikiReadOutput{}, err
 	}
 	pages := response.Query.Pages
+	if pages == nil || len(pages) > 1 {
+		return wikiReadOutput{}, errors.New("invalid Arch Wiki response: expected one page")
+	}
 	if len(pages) == 0 || pages[0].Missing || pages[0].Invalid {
 		return wikiReadOutput{}, errNotFound
 	}
 	page := pages[0]
+	if strings.TrimSpace(page.Title) == "" {
+		return wikiReadOutput{}, errors.New("invalid Arch Wiki response: missing page title")
+	}
 	if len(page.Revisions) == 0 || page.Revisions[0].Slots.Main.Content == nil {
 		return wikiReadOutput{}, errors.New("Arch Wiki response has no page content")
 	}
-	content := *page.Revisions[0].Slots.Main.Content
+	slot := page.Revisions[0].Slots.Main
+	if slot.ContentModel != "wikitext" {
+		return wikiReadOutput{}, errors.New("Arch Wiki page is not wikitext")
+	}
+	content := *slot.Content
 	end := min(len(content), maxWikiBytes)
 	if end < len(content) {
 		for !utf8.RuneStart(content[end]) {

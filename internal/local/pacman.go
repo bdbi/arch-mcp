@@ -77,6 +77,7 @@ func pacmanOutput(ctx context.Context, cmd *exec.Cmd, name string) ([]byte, erro
 	var stdout, stderr pacmanBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	cmd.WaitDelay = 100 * time.Millisecond
 	err := cmd.Run()
 	switch {
 	case ctx.Err() != nil:
