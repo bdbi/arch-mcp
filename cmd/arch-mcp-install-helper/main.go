@@ -3,8 +3,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"arch-mcp/internal/install"
 	"arch-mcp/internal/install/alpm"
@@ -28,9 +31,16 @@ func run() error {
 		return err
 	}
 	defer conn.Close()
-	if err := install.Export(conn, install.NewService(alpm.NewManager(), install.NewPolkit(conn))); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	service := install.NewService(alpm.NewManager(), install.NewPolkit(conn))
+	if err := install.Export(conn, service); err != nil {
 		return err
 	}
-	<-conn.Context().Done()
-	return conn.Context().Err()
+	select {
+	case <-ctx.Done():
+	case <-conn.Context().Done():
+	}
+	service.Shutdown()
+	return nil
 }

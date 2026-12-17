@@ -5,3 +5,5 @@ Description=Arch MCP package installation helper
 Type=dbus
 BusName=org.archmcp.Install1
 ExecStart=/usr/lib/arch-mcp/arch-mcp-install-helper
+KillMode=mixed
+TimeoutStopSec=infinity

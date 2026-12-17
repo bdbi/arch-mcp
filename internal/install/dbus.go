@@ -98,7 +98,7 @@ func (server busService) Apply(sender dbus.Sender, token string) (string, *dbus.
 }
 
 func (server busService) watchSender(sender string) (context.Context, func()) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(server.conn.Context(), 3*time.Minute)
 	signals := make(chan *dbus.Signal, 8)
 	server.conn.Signal(signals)
 	var present bool

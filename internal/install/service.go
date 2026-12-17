@@ -17,6 +17,8 @@ var (
 	errInvalidPlan        = errors.New("installation plan is invalid, expired or already used")
 	errNotAuthorized      = errors.New("installation not authorized by Polkit")
 	errTransactionChanged = errors.New("transaction_changed: request a new installation plan")
+	errStopping           = errors.New("installation service is shutting down")
+	ErrPlanInvalidated    = errors.New("requested package transaction is unavailable")
 )
 
 type PackageManager interface {
@@ -39,6 +41,8 @@ type Service struct {
 	authorizer Authorizer
 	mu         sync.Mutex
 	pending    map[string]Plan
+	stopping   bool
+	commits    sync.WaitGroup
 }
 
 func NewService(manager PackageManager, authorizer Authorizer) *Service {
@@ -49,18 +53,24 @@ func (service *Service) Prepare(ctx context.Context, sender, name string) (Plan,
 	if !pkgname.Valid(name) {
 		return Plan{}, errors.New("invalid package name")
 	}
+	if err := ctx.Err(); err != nil {
+		return Plan{}, err
+	}
 	service.forget(sender)
 	plan, err := service.manager.Prepare(ctx, name)
 	if err != nil {
 		return Plan{}, err
 	}
-	if plan.AlreadyInstalled {
-		return plan, nil
-	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
+	if service.stopping {
+		return Plan{}, errStopping
+	}
 	if err := ctx.Err(); err != nil {
 		return Plan{}, err
+	}
+	if plan.AlreadyInstalled {
+		return plan, nil
 	}
 	plan.Token = rand.Text()
 	now := time.Now()
@@ -88,21 +98,52 @@ func (service *Service) Apply(ctx context.Context, sender, token string) (Result
 		return Result{}, err
 	}
 	tx, err := service.manager.PrepareLocked(ctx, plan.Target.Name)
+	if errors.Is(err, ErrPlanInvalidated) {
+		return Result{}, errTransactionChanged
+	}
 	if err != nil {
 		return Result{}, err
 	}
+	started := false
+	defer func() {
+		if started {
+			service.commits.Done()
+		}
+	}()
 	defer tx.Close()
 	current := tx.Plan()
 	if current.AlreadyInstalled || current.Target != plan.Target || !slices.Equal(current.Additions, plan.Additions) {
 		return Result{}, errTransactionChanged
 	}
-	if err := ctx.Err(); err != nil {
+	if err := service.beginCommit(ctx); err != nil {
 		return Result{}, err
 	}
+	started = true
 	if err := tx.Commit(); err != nil {
 		return Result{}, err
 	}
 	return Result{Status: "installed", Package: current.Target}, nil
+}
+
+func (service *Service) beginCommit(ctx context.Context) error {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if service.stopping {
+		return errStopping
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	service.commits.Add(1)
+	return nil
+}
+
+func (service *Service) Shutdown() {
+	service.mu.Lock()
+	service.stopping = true
+	clear(service.pending)
+	service.mu.Unlock()
+	service.commits.Wait()
 }
 
 func (service *Service) consume(sender, token string) (Plan, bool) {

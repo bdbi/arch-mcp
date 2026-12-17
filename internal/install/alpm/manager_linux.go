@@ -318,22 +318,30 @@ func (tx *transaction) preparePackage(name string) error {
 	}
 	target := tx.findTarget(targetName)
 	if target == nil {
-		return errors.New("package not found in configured official repositories")
+		return fmt.Errorf("%w: package not found in configured official repositories", install.ErrPlanInvalidated)
 	}
 	if C.valid_repository_files(tx.handle) == 0 {
 		return errors.New("invalid package filename in official repository database")
 	}
-	if C.alpm_add_pkg(tx.handle, target) != 0 || C.prepare_or_commit(tx.handle, 0) != 0 {
+	if C.alpm_add_pkg(tx.handle, target) != 0 {
 		return tx.error("prepare")
 	}
+	if C.prepare_or_commit(tx.handle, 0) != 0 {
+		switch C.alpm_errno(tx.handle) {
+		case C.ALPM_ERR_UNSATISFIED_DEPS, C.ALPM_ERR_CONFLICTING_DEPS, C.ALPM_ERR_PKG_INVALID_ARCH:
+			return fmt.Errorf("%w: %v", install.ErrPlanInvalidated, tx.error("prepare"))
+		default:
+			return tx.error("prepare")
+		}
+	}
 	if *tx.asked != 0 || C.alpm_trans_get_remove(tx.handle) != nil {
-		return errors.New("installation requires an interactive package choice or removal")
+		return fmt.Errorf("%w: installation requires an interactive package choice or removal", install.ErrPlanInvalidated)
 	}
 	tx.plan.Target = describePackage(target)
 	for item := C.alpm_trans_get_add(tx.handle); item != nil; item = item.next {
 		pkg := (*C.alpm_pkg_t)(item.data)
 		if C.alpm_db_get_pkg(local, C.alpm_pkg_get_name(pkg)) != nil {
-			return errors.New("installation requires updating a package that is already installed")
+			return fmt.Errorf("%w: installation requires updating a package that is already installed", install.ErrPlanInvalidated)
 		}
 		entry := describePackage(pkg)
 		if !validMetadata(entry) {
