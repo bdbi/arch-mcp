@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.archmcp.Install1
+Exec=/usr/lib/arch-mcp/arch-mcp-install-helper
+User=root
+SystemdService=arch-mcp-install-helper.service

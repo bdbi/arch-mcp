@@ -1,0 +1,7 @@
+[Unit]
+Description=Arch MCP package installation helper
+
+[Service]
+Type=dbus
+BusName=org.archmcp.Install1
+ExecStart=/usr/lib/arch-mcp/arch-mcp-install-helper
