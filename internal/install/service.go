@@ -43,14 +43,41 @@ type Service struct {
 	pending    map[string]Plan
 	aurSlots   chan struct{}
 	stopping   bool
-	commits    sync.WaitGroup
+	requests   sync.WaitGroup
+	shutdown   context.Context
+	cancel     context.CancelFunc
 }
 
 func NewService(manager PackageManager, authorizer Authorizer) *Service {
-	return &Service{manager: manager, authorizer: authorizer, pending: make(map[string]Plan)}
+	shutdown, cancel := context.WithCancel(context.Background())
+	return &Service{
+		manager: manager, authorizer: authorizer, pending: make(map[string]Plan),
+		shutdown: shutdown, cancel: cancel,
+	}
+}
+
+func (service *Service) beginRequest(parent context.Context) (context.Context, func(), error) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if service.stopping {
+		return nil, nil, errStopping
+	}
+	service.requests.Add(1)
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(service.shutdown, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+		service.requests.Done()
+	}, nil
 }
 
 func (service *Service) Prepare(ctx context.Context, sender, name string) (Plan, error) {
+	ctx, done, err := service.beginRequest(ctx)
+	if err != nil {
+		return Plan{}, err
+	}
+	defer done()
 	if !pkgname.Valid(name) {
 		return Plan{}, errors.New("invalid package name")
 	}
@@ -101,17 +128,16 @@ func (service *Service) publish(ctx context.Context, sender string, plan Plan) (
 }
 
 func (service *Service) Apply(ctx context.Context, sender, token string) (Result, error) {
+	ctx, done, err := service.beginRequest(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer done()
 	plan, ok := service.consume(sender, token)
 	if !ok {
 		return Result{}, errInvalidPlan
 	}
-	started := false
-	defer func() {
-		plan.staged.Close()
-		if started {
-			service.commits.Done()
-		}
-	}()
+	defer plan.staged.Close()
 	ctx, cancel := context.WithDeadline(ctx, plan.ExpiresAt)
 	defer cancel()
 	if err := service.authorize(ctx, sender, plan); err != nil {
@@ -138,7 +164,6 @@ func (service *Service) Apply(ctx context.Context, sender, token string) (Result
 	if err := service.beginCommit(ctx); err != nil {
 		return Result{}, err
 	}
-	started = true
 	if err := tx.Commit(); err != nil {
 		return Result{}, err
 	}
@@ -168,18 +193,18 @@ func (service *Service) beginCommit(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	service.commits.Add(1)
 	return nil
 }
 
 func (service *Service) Shutdown() {
 	service.mu.Lock()
 	service.stopping = true
+	service.cancel()
 	for sender := range service.pending {
 		service.forgetLocked(sender)
 	}
 	service.mu.Unlock()
-	service.commits.Wait()
+	service.requests.Wait()
 }
 
 func (service *Service) consume(sender, token string) (Plan, bool) {

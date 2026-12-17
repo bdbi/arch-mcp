@@ -27,6 +27,11 @@ func (service *Service) EnableAUR() {
 }
 
 func (service *Service) CheckAUR(ctx context.Context, sender, name string) (Plan, error) {
+	ctx, done, err := service.beginRequest(ctx)
+	if err != nil {
+		return Plan{}, err
+	}
+	defer done()
 	manager, err := service.checkAUR(ctx, sender, name)
 	if err != nil {
 		return Plan{}, err
@@ -50,6 +55,11 @@ func (service *Service) checkAUR(ctx context.Context, sender, name string) (loca
 }
 
 func (service *Service) StageAUR(ctx context.Context, sender, name, revision string, file, signature *os.File) (_ Plan, err error) {
+	ctx, done, err := service.beginRequest(ctx)
+	if err != nil {
+		return Plan{}, err
+	}
+	defer done()
 	manager, err := service.checkAUR(ctx, sender, name)
 	if err != nil {
 		return Plan{}, err
