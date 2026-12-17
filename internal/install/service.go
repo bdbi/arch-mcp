@@ -37,15 +37,17 @@ type Authorizer interface {
 }
 
 type Service struct {
-	manager    PackageManager
-	authorizer Authorizer
-	mu         sync.Mutex
-	pending    map[string]Plan
-	aurSlots   chan struct{}
-	stopping   bool
-	requests   sync.WaitGroup
-	shutdown   context.Context
-	cancel     context.CancelFunc
+	manager       PackageManager
+	authorizer    Authorizer
+	mu            sync.Mutex
+	pending       map[string]Plan
+	transfers     map[string]*aurTransfer
+	aurSlots      chan struct{}
+	transferSlots chan struct{}
+	stopping      bool
+	requests      sync.WaitGroup
+	shutdown      context.Context
+	cancel        context.CancelFunc
 }
 
 func NewService(manager PackageManager, authorizer Authorizer) *Service {
@@ -203,6 +205,9 @@ func (service *Service) Shutdown() {
 	for sender := range service.pending {
 		service.forgetLocked(sender)
 	}
+	for sender := range service.transfers {
+		service.forgetTransferLocked(sender)
+	}
 	service.mu.Unlock()
 	service.requests.Wait()
 }
@@ -229,6 +234,7 @@ func (service *Service) forget(sender string) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	service.forgetLocked(sender)
+	service.forgetTransferLocked(sender)
 }
 
 func (service *Service) forgetLocked(sender string) {

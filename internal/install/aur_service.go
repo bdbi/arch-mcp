@@ -24,6 +24,8 @@ type authorizationChecker interface {
 // EnableAUR is only called at service startup.
 func (service *Service) EnableAUR() {
 	service.aurSlots = make(chan struct{}, 4)
+	service.transferSlots = make(chan struct{}, 4)
+	service.transfers = make(map[string]*aurTransfer)
 }
 
 func (service *Service) CheckAUR(ctx context.Context, sender, name string) (Plan, error) {

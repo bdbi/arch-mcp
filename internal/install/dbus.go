@@ -24,15 +24,7 @@ func OpenSystemBus(ctx context.Context) (Backend, error) {
 }
 
 func OpenAURSystemBus(ctx context.Context) (AURBackend, error) {
-	backend, err := openBus(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !backend.conn.SupportsUnixFDs() {
-		_ = backend.Close()
-		return nil, errors.New("installation service requires D-Bus Unix descriptor passing")
-	}
-	return backend, nil
+	return openBus(ctx)
 }
 
 func openBus(ctx context.Context) (*busBackend, error) {
@@ -64,12 +56,17 @@ func (backend *busBackend) CheckAUR(ctx context.Context, name string) (Plan, err
 }
 
 func (backend *busBackend) StageAUR(ctx context.Context, recipe aurreview.Recipe, file, signature *os.File) (Plan, error) {
-	var plan Plan
-	if signature != nil {
-		err := backend.call(ctx, "StageSignedAUR", &plan, recipe.Name, recipe.Revision, dbus.UnixFD(file.Fd()), dbus.UnixFD(signature.Fd()))
-		return plan, err
+	var address string
+	if err := backend.call(ctx, "OpenAURTransfer", &address, recipe.Name, recipe.Revision); err != nil {
+		return Plan{}, err
 	}
-	err := backend.call(ctx, "StageAUR", &plan, recipe.Name, recipe.Revision, dbus.UnixFD(file.Fd()))
+	transferCtx, cancel := context.WithTimeout(ctx, transferLifetime)
+	defer cancel()
+	if err := sendAURFiles(transferCtx, address, 0, file, signature); err != nil {
+		return Plan{}, err
+	}
+	var plan Plan
+	err := backend.call(ctx, "StageAUR", &plan, address)
 	return plan, err
 }
 
@@ -156,38 +153,21 @@ func (server busService) CheckAUR(sender dbus.Sender, name string) (string, *dbu
 	return encodeBusResult(plan, err)
 }
 
-func (server busService) StageAUR(sender dbus.Sender, name, revision string, packageFD dbus.UnixFD) (string, *dbus.Error) {
-	return server.stageAUR(sender, name, revision, []dbus.UnixFD{packageFD})
-}
-
-func (server busService) StageSignedAUR(sender dbus.Sender, name, revision string, packageFD, signatureFD dbus.UnixFD) (string, *dbus.Error) {
-	return server.stageAUR(sender, name, revision, []dbus.UnixFD{packageFD, signatureFD})
-}
-
-func (server busService) stageAUR(sender dbus.Sender, name, revision string, fds []dbus.UnixFD) (string, *dbus.Error) {
-	files := make(map[dbus.UnixFD]*os.File, len(fds))
-	for _, fd := range fds {
-		if _, exists := files[fd]; !exists {
-			files[fd] = os.NewFile(uintptr(fd), "AUR artifact")
-		}
-	}
-	defer func() {
-		for _, file := range files {
-			if file != nil {
-				_ = file.Close()
-			}
-		}
-	}()
-	if len(fds) == 0 || len(fds) > 2 || len(files) != len(fds) {
-		return encodeBusResult(nil, errors.New("invalid number of AUR artifact descriptors"))
-	}
-	var signature *os.File
-	if len(fds) == 2 {
-		signature = files[fds[1]]
-	}
+func (server busService) OpenAURTransfer(sender dbus.Sender, name, revision string) (string, *dbus.Error) {
 	ctx, done := server.watchSender(string(sender))
 	defer done()
-	plan, err := server.service.StageAUR(ctx, string(sender), name, revision, files[fds[0]], signature)
+	var uid uint32
+	if err := server.conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionUnixUser", 0, string(sender)).Store(&uid); err != nil {
+		return encodeBusResult(nil, errors.New("could not identify AUR artifact sender"))
+	}
+	address, err := server.service.openAURTransfer(ctx, string(sender), name, revision, uid)
+	return encodeBusResult(address, err)
+}
+
+func (server busService) StageAUR(sender dbus.Sender, address string) (string, *dbus.Error) {
+	ctx, done := server.watchSender(string(sender))
+	defer done()
+	plan, err := server.service.stageAURTransfer(ctx, string(sender), address)
 	return encodeBusResult(plan, err)
 }
 
