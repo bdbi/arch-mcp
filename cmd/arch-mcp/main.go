@@ -23,14 +23,9 @@ func main() {
 }
 
 func newServer(enableInstall bool) *mcp.Server {
-	options := &mcp.ServerOptions{
+	server := mcp.NewServer(&mcp.Implementation{Name: "arch-mcp", Version: "0.1.0"}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
-	}
-	if enableInstall {
-		// In-band elicitation was replaced by multi-round-trip requests in 2026-07-28.
-		options.SupportedProtocolVersions = []string{"2025-11-25", "2025-06-18"}
-	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "arch-mcp", Version: "0.1.0"}, options)
+	})
 	client := arch.NewClient()
 	arch.RegisterWiki(server, client)
 	arch.RegisterOfficialPackages(server, client)

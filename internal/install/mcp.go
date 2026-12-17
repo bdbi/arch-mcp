@@ -31,6 +31,9 @@ func installPackage(ctx context.Context, req *mcp.CallToolRequest, name string, 
 	if caps == nil || caps.Elicitation == nil || caps.Elicitation.Form == nil && caps.Elicitation.URL != nil {
 		return Result{}, errors.New("Installation unavailable: this MCP client does not support form elicitation. Use a compatible client.")
 	}
+	if version := req.ProtocolVersion(); version != "2025-11-25" && version != "2025-06-18" {
+		return Result{}, errors.New("Installation unavailable: the negotiated MCP protocol does not support this tool's interactive confirmation.")
+	}
 	if !pkgname.Valid(name) {
 		return Result{}, errors.New("invalid package name")
 	}
