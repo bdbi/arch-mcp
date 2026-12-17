@@ -31,6 +31,18 @@ func registerAURReviewPrompt(server *mcp.Server, client *Client, fetch func(cont
 	})
 }
 
+func (client *Client) ResolveAURRecipe(ctx context.Context, name string) (aurreview.Recipe, error) {
+	record, err := client.lookupAURPackage(ctx, name)
+	if err != nil {
+		return aurreview.Recipe{}, err
+	}
+	snapshot, err := aurreview.Fetch(ctx, record.PackageBase)
+	if err != nil {
+		return aurreview.Recipe{}, err
+	}
+	return aurreview.Recipe{Name: record.Name, Base: record.PackageBase, Revision: snapshot.Revision, Source: snapshot.Source}, nil
+}
+
 func aurReviewPrompt(record aurPackageRecord, snapshot aurreview.Snapshot) *mcp.GetPromptResult {
 	files := slices.Clone(snapshot.Files)
 	slices.SortStableFunc(files, func(a, b aurreview.File) int {

@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"arch-mcp/internal/arch"
+	"arch-mcp/internal/aurbuild"
 	"arch-mcp/internal/install"
 	"arch-mcp/internal/local"
 
@@ -15,14 +16,15 @@ import (
 
 func main() {
 	enableInstall := flag.Bool("enable-install", false, "Enable the optional official package installation tool.")
+	enableAUR := flag.Bool("enable-aur-install", false, "Enable the optional AUR package installation tool.")
 	flag.Parse()
-	if err := newServer(*enableInstall).Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+	if err := newServer(*enableInstall, *enableAUR).Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		fmt.Fprintln(os.Stderr, "arch-mcp: STDIO server failed")
 		os.Exit(1)
 	}
 }
 
-func newServer(enableInstall bool) *mcp.Server {
+func newServer(enableInstall, enableAUR bool) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "arch-mcp", Version: "0.1.0"}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
 	})
@@ -33,6 +35,9 @@ func newServer(enableInstall bool) *mcp.Server {
 	local.Register(server)
 	if enableInstall {
 		install.Register(server, install.OpenSystemBus)
+	}
+	if enableAUR {
+		install.RegisterAUR(server, install.OpenAURSystemBus, client.ResolveAURRecipe, aurbuild.Build)
 	}
 	return server
 }
