@@ -17,37 +17,21 @@ type input struct {
 }
 
 func Register(server *mcp.Server, open func(context.Context) (Backend, error)) {
-	mcp.AddTool(server, &mcp.Tool{
+	registerInstaller(server, &mcp.Tool{
 		Name:        "install_package",
 		Description: "Install a package from the official Arch repositories.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, input input) (*mcp.CallToolResult, Result, error) {
-		result, err := installPackage(ctx, req, input.Name, open)
-		return nil, result, err
-	})
+	}, open, prepareOfficialInstall)
 }
 
-func installPackage(ctx context.Context, req *mcp.CallToolRequest, name string, open func(context.Context) (Backend, error)) (Result, error) {
-	if err := validateInstallRequest(req, name); err != nil {
-		return Result{}, err
-	}
-	backend, err := open(ctx)
-	if err != nil {
-		return Result{}, err
-	}
-	defer backend.Close()
-
+func prepareOfficialInstall(ctx context.Context, name string, backend Backend) (*confirmation, Result, error) {
 	plan, err := backend.Prepare(ctx, name)
 	if err != nil {
-		return Result{}, err
+		return nil, Result{}, err
 	}
 	if plan.AlreadyInstalled {
-		return Result{Package: plan.Target, Status: "already_installed"}, nil
+		return nil, Result{Package: plan.Target, Status: "already_installed"}, nil
 	}
-	status, err := askConfirmation(ctx, req, confirmationMessage(plan), plan.ExpiresAt)
-	if err != nil || status != "" {
-		return Result{Package: plan.Target, Status: status}, err
-	}
-	return backend.Apply(ctx, plan.Token)
+	return confirmInstall(backend, plan, confirmationMessage(plan)), Result{}, nil
 }
 
 func validateInstallRequest(req *mcp.CallToolRequest, name string) error {
@@ -55,7 +39,7 @@ func validateInstallRequest(req *mcp.CallToolRequest, name string) error {
 	if caps == nil || caps.Elicitation == nil || caps.Elicitation.Form == nil && caps.Elicitation.URL != nil {
 		return errors.New("Installation unavailable: this MCP client does not support form elicitation. Use a compatible client.")
 	}
-	if version := req.ProtocolVersion(); version != "2025-11-25" && version != "2025-06-18" {
+	if version := req.ProtocolVersion(); version != roundTripProtocol && version != "2025-11-25" && version != "2025-06-18" {
 		return errors.New("Installation unavailable: the negotiated MCP protocol does not support this tool's interactive confirmation.")
 	}
 	if !pkgname.Valid(name) {
@@ -64,13 +48,18 @@ func validateInstallRequest(req *mcp.CallToolRequest, name string) error {
 	return nil
 }
 
-func askConfirmation(ctx context.Context, req *mcp.CallToolRequest, message string, deadline time.Time) (string, error) {
+type confirmation struct {
+	target  Package
+	form    *mcp.ElicitParams
+	expires time.Time
+	accept  func(context.Context) (*confirmation, Result, error)
+}
+
+func newConfirmation(target Package, message string, deadline time.Time, accept func(context.Context) (*confirmation, Result, error)) *confirmation {
 	if deadline.IsZero() {
-		deadline = time.Now().Add(2 * time.Minute)
+		deadline = time.Now().Add(authorizationWindow)
 	}
-	confirmCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	answer, err := req.Session.Elicit(confirmCtx, &mcp.ElicitParams{
+	form := &mcp.ElicitParams{
 		Mode:    "form",
 		Message: message,
 		RequestedSchema: map[string]any{
@@ -80,19 +69,35 @@ func askConfirmation(ctx context.Context, req *mcp.CallToolRequest, message stri
 				"confirm": map[string]any{"type": "boolean", "title": "Confirm", "default": false},
 			},
 		},
-	})
-	if err != nil || confirmCtx.Err() != nil {
-		return "", errors.New("installation confirmation unavailable or expired")
 	}
+	return &confirmation{target: target, form: form, expires: deadline, accept: accept}
+}
+
+func confirmInstall(backend Backend, plan Plan, message string) *confirmation {
+	return newConfirmation(plan.Target, message, plan.ExpiresAt, func(ctx context.Context) (*confirmation, Result, error) {
+		result, err := backend.Apply(ctx, plan.Token)
+		return nil, result, err
+	})
+}
+
+func (confirmation *confirmation) resume(ctx context.Context, answer *mcp.ElicitResult) (*confirmation, Result, error) {
+	if ctx.Err() != nil || !time.Now().Before(confirmation.expires) || answer == nil {
+		return nil, Result{}, errConfirmationUnavailable
+	}
+	result := Result{Package: confirmation.target}
 	if answer.Action == "cancel" {
-		return "canceled", nil
+		result.Status = "canceled"
+		return nil, result, nil
 	}
 	confirmed, _ := answer.Content["confirm"].(bool)
 	if answer.Action != "accept" || !confirmed {
-		return "declined", nil
+		result.Status = "declined"
+		return nil, result, nil
 	}
-	return "", nil
+	return confirmation.accept(ctx)
 }
+
+var errConfirmationUnavailable = errors.New("installation confirmation unavailable or expired")
 
 func confirmationMessage(plan Plan) string {
 	var message strings.Builder
