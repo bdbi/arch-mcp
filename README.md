@@ -1,0 +1,144 @@
+# arch-mcp
+
+`arch-mcp` is a local MCP server for Arch Linux. It lets your assistant read the ArchWiki, look up packages in the official repositories and the AUR, and check what's installed with `pacman`. It runs over STDIO and is read-only by default.
+
+> Most of this project's code was written by AI and hasn't been fully reviewed yet.
+
+## AUR Warning
+
+All AUR features in `arch-mcp` are a work in progress and haven't been tested thoroughly. Don't rely on them yet. In particular, don't use the review output to decide whether an AUR package is safe to install.
+
+AUR installation is disabled by default. AUR search, package lookup, and recipe review are available in read-only mode.
+
+## Build
+
+### Server only
+
+The standalone server supports read-only use. Installing official or AUR packages requires the helper included in the [Arch package](#arch-package).
+
+From the project directory run:
+
+```sh
+make build
+```
+
+This creates `build/arch-mcp` inside your checkout.
+
+### Arch package
+
+The package includes the server, helper, systemd unit, and D-Bus and Polkit configuration.
+
+Build requirements:
+
+- Arch Linux x86_64
+- `base-devel`
+- Go 1.25 or newer
+- `pkgconf`
+
+1. Build:
+
+   ```sh
+   make package
+   ```
+
+2. Install the archive for the current `PKGBUILD`:
+
+   ```sh
+   package=$(PKGDEST="$PWD/build" makepkg --packagelist) &&
+     sudo pacman -U "$package"
+   ```
+
+   This installs the server at `/usr/bin/arch-mcp`.
+
+## Set up your MCP client
+
+Add a server in your MCP client's settings
+
+### Examples
+
+**OpenCode V2**
+
+```sh
+opencode mcp add arch-mcp --global -- "/path/to/arch-mcp"
+```
+
+**Claude Code**
+
+```sh
+claude mcp add --scope user --transport stdio arch-mcp -- "/path/to/arch-mcp"
+```
+
+## What the server exposes
+
+| Tool | What it's for |
+| --- | --- |
+| `wiki_search` | Find ArchWiki articles by keyword. |
+| `wiki_read` | Read an ArchWiki article by title. |
+| `official_package_search` | Search the official Arch repositories for packages. |
+| `aur_search` | Search the Arch User Repository (AUR) for packages. |
+| `aur_package_info` | Look up an AUR package's version, maintainer, and other metadata. |
+| `aur_pkgbuild` | Read an AUR package's `PKGBUILD` without running it. |
+| `local_installed_package` | Check whether a package is installed and get its version from `pacman`. |
+| `install_package` | Install a package from the official repositories. Requires `--enable-install`. |
+| `install_aur_package` | Build and install an AUR package. Requires `--enable-aur-install` on both the server and the helper. |
+
+| MCP prompt | Argument | What it's for |
+| --- | --- | --- |
+| `review_aur_package` | `name` | Review a pinned AUR recipe without running it. |
+
+> The review prompt is ai generated. Will be improved later. Its findings still need testing on real-world cases.
+
+## Optional package installation
+
+To enable package installation, [install the Arch package](#arch-package) and configure one of these launch commands in your MCP client. The client must support MCP confirmation forms.
+
+```sh
+# Official packages
+/usr/bin/arch-mcp --enable-install
+
+# AUR packages
+/usr/bin/arch-mcp --enable-aur-install
+
+# Both
+/usr/bin/arch-mcp --enable-install --enable-aur-install
+```
+
+For AUR, enable installs on the helper:
+
+1. Open a systemd override:
+
+   ```sh
+   sudo systemctl edit arch-mcp-install-helper.service
+   ```
+
+   Add:
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/usr/lib/arch-mcp/arch-mcp-install-helper --enable-aur-install
+   ```
+
+2. Restart the helper if it's already running:
+
+   ```sh
+   sudo systemctl try-restart arch-mcp-install-helper.service
+   ```
+
+D-Bus starts the helper on demand.
+
+### Install authorization
+
+**Official packages**
+
+- The MCP client shows what will be installed.
+- You confirm the installation plan.
+- The helper requests admin authorization through Polkit.
+
+**AUR packages**
+
+- You confirm the Git revision to build.
+- `makepkg` runs as your user without a sandbox. If dependencies are missing, the build stops.
+- The MCP client shows the built package's SHA-256 and what will be installed. The plan can include dependencies from official repositories.
+- You confirm the installation plan.
+- The helper requests admin authorization through Polkit.
