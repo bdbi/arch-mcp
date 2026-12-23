@@ -129,16 +129,21 @@ D-Bus starts the helper on demand.
 
 ### Install authorization
 
+The helper checks the host's Polkit policy for each installation. The packaged defaults require administrator authentication for active local sessions and deny other sessions. Local rules can allow, deny, or reuse a temporary authorization without showing a password prompt. MCP confirmation is still required by the server.
+
+The actions are `org.archmcp.install.official` and `org.archmcp.install.aur`. Grant the AUR action with care: it allows the caller to install local packages whose scripts can run as root. Clients calling the helper directly over D-Bus do not go through MCP confirmation.
+
 **Official packages**
 
 - The MCP client shows what will be installed.
 - You confirm the installation plan.
-- The helper requests admin authorization through Polkit.
+- The helper checks Polkit authorization before installing.
 
 **AUR packages**
 
+- The helper checks whether installation is allowed or could be authorized, without prompting.
 - You confirm the Git revision to build.
 - `makepkg` runs as your user without a sandbox. If dependencies are missing, the build stops.
 - The MCP client shows the built package's SHA-256 and what will be installed. The plan can include dependencies from official repositories.
 - You confirm the installation plan.
-- The helper requests admin authorization through Polkit.
+- The helper checks Polkit authorization again for the built package before installing.
