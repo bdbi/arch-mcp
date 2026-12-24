@@ -71,6 +71,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/cgo"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,11 +102,13 @@ func readConfig(ctx context.Context) ([]byte, error) {
 }
 
 type transaction struct {
-	handle *C.alpm_handle_t
-	asked  *C.int
-	plan   install.Plan
-	unlock func()
-	active bool
+	handle      *C.alpm_handle_t
+	asked       *C.int
+	plan        install.Plan
+	unlock      func()
+	active      bool
+	xfer        []string
+	fetchHandle cgo.Handle
 }
 
 func (manager *Manager) Prepare(ctx context.Context, name string) (install.Plan, error) {
@@ -263,6 +266,12 @@ func (tx *transaction) applyOption(option setting) error {
 	case "RootDir", "DBPath", "SigLevel", "LocalFileSigLevel", "RemoteFileSigLevel",
 		"HoldPkg", "CleanMethod", "Color", "VerbosePkgLists", "ILoveCandy", "NoProgressBar":
 		return nil
+	case "XferCommand":
+		args, err := splitXferCommand(option.value)
+		if err != nil {
+			return err
+		}
+		tx.xfer = args
 	case "UseSyslog":
 		if C.alpm_option_set_usesyslog(tx.handle, 1) != 0 {
 			return tx.error("configure syslog")
@@ -496,6 +505,11 @@ func validMetadata(pkg install.Package) bool {
 func (tx *transaction) Plan() install.Plan { return tx.plan }
 
 func (tx *transaction) Commit() error {
+	if tx.xfer != nil {
+		if err := tx.enableXfer(); err != nil {
+			return err
+		}
+	}
 	if C.prepare_or_commit(tx.handle, 1) != 0 {
 		return tx.error("commit")
 	}
@@ -508,6 +522,9 @@ func (tx *transaction) Close() error {
 	}
 	if tx.handle != nil {
 		C.alpm_release(tx.handle)
+	}
+	if tx.fetchHandle != 0 {
+		tx.fetchHandle.Delete()
 	}
 	C.free(unsafe.Pointer(tx.asked))
 	tx.unlock()
