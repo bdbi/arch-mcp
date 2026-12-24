@@ -256,6 +256,14 @@ func (tx *transaction) applyOption(option setting) error {
 		if C.alpm_option_set_checkspace(tx.handle, 1) != 0 {
 			return tx.error("configure disk space check")
 		}
+	case "DisableSandboxFilesystem":
+		if C.alpm_option_set_disable_sandbox_filesystem(tx.handle, 1) != 0 {
+			return tx.error("configure download filesystem sandbox")
+		}
+	case "DisableSandboxSyscalls":
+		if C.alpm_option_set_disable_sandbox_syscalls(tx.handle, 1) != 0 {
+			return tx.error("configure download syscall sandbox")
+		}
 	case "ParallelDownloads":
 		downloads, err := strconv.ParseUint(option.value, 10, 32)
 		if err != nil || downloads == 0 || C.alpm_option_set_parallel_downloads(tx.handle, C.uint(downloads)) != 0 {
