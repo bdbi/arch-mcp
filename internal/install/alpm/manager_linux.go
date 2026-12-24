@@ -256,6 +256,14 @@ func (tx *transaction) applyOption(option setting) error {
 	case "RootDir", "DBPath", "SigLevel", "LocalFileSigLevel", "RemoteFileSigLevel",
 		"HoldPkg", "CleanMethod", "Color", "VerbosePkgLists", "ILoveCandy", "NoProgressBar":
 		return nil
+	case "UseSyslog":
+		if C.alpm_option_set_usesyslog(tx.handle, 1) != 0 {
+			return tx.error("configure syslog")
+		}
+	case "DisableDownloadTimeout":
+		if C.alpm_option_set_disable_dl_timeout(tx.handle, 1) != 0 {
+			return tx.error("configure download timeout")
+		}
 	case "CheckSpace":
 		if C.alpm_option_set_checkspace(tx.handle, 1) != 0 {
 			return tx.error("configure disk space check")
@@ -282,7 +290,7 @@ func (tx *transaction) applyOption(option setting) error {
 			return tx.error("apply pacman option")
 		}
 	default:
-		return fmt.Errorf("unsupported pacman option %q", option.key)
+		return fmt.Errorf("unsupported pacman option %q in [options]", option.key)
 	}
 	return nil
 }
@@ -315,7 +323,7 @@ func (tx *transaction) registerRepository(repo repository, defaults int) error {
 				return err
 			}
 		default:
-			return fmt.Errorf("unsupported repository option %q", option.key)
+			return fmt.Errorf("unsupported pacman option %q in [%s]", option.key, repo.name)
 		}
 	}
 	return nil
