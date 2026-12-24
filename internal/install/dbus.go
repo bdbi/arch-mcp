@@ -22,12 +22,24 @@ const (
 
 type busBackend struct{ conn *dbus.Conn }
 
+// Each AUR request owns its sealed files until transfer or confirmation cleanup.
+type aurBusBackend struct {
+	*busBackend
+	pkg, sig *os.File
+}
+
+var previewSlots = make(chan struct{}, 4)
+
 func OpenSystemBus(ctx context.Context) (Backend, error) {
 	return openBus(ctx)
 }
 
 func OpenAURSystemBus(ctx context.Context) (AURBackend, error) {
-	return openBus(ctx)
+	bus, err := openBus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &aurBusBackend{busBackend: bus}, nil
 }
 
 func openBus(ctx context.Context) (*busBackend, error) {
@@ -52,56 +64,84 @@ func (backend *busBackend) Apply(ctx context.Context, token string) (Result, err
 
 func (backend *busBackend) Close() error { return backend.conn.Close() }
 
-func (backend *busBackend) CheckAUR(ctx context.Context, name string) (Plan, error) {
+func (backend *aurBusBackend) CheckAUR(ctx context.Context, name string) (Plan, error) {
 	var plan Plan
 	err := backend.call(ctx, "CheckAUR", &plan, name)
 	return plan, err
 }
 
-func (backend *busBackend) StageAUR(ctx context.Context, recipe aurreview.Recipe, file, signature *os.File) (Plan, error) {
+func (backend *aurBusBackend) Close() error {
+	backend.releaseFiles()
+	return backend.busBackend.Close()
+}
+
+func (backend *aurBusBackend) releaseFiles() {
+	if backend.pkg == nil {
+		return
+	}
+	backend.pkg.Close()
+	if backend.sig != nil {
+		backend.sig.Close()
+	}
+	backend.pkg, backend.sig = nil, nil
+	<-previewSlots
+}
+
+func (backend *aurBusBackend) PreviewAUR(ctx context.Context, recipe aurreview.Recipe, file, signature *os.File) (Plan, error) {
+	select {
+	case previewSlots <- struct{}{}:
+	default:
+		return Plan{}, errors.New("too many AUR packages awaiting confirmation")
+	}
 	hash := sha256.New()
 	pkg, err := sealAURFile(ctx, file, maxArtifactBytes, hash)
 	if err != nil {
+		<-previewSlots
 		return Plan{}, err
 	}
-	defer pkg.Close()
-	var sig *os.File
+	backend.pkg = pkg
 	if signature != nil {
-		sig, err = sealAURFile(ctx, signature, maxSignatureBytes, io.Discard)
+		backend.sig, err = sealAURFile(ctx, signature, maxSignatureBytes, io.Discard)
 		if err != nil {
 			return Plan{}, err
 		}
-		defer sig.Close()
 	}
-	plan, err := previewAUR(ctx, recipe.Name, pkg, sig)
+	plan, err := previewAUR(ctx, recipe.Name, backend.pkg, backend.sig)
 	if err != nil || plan.AlreadyInstalled {
 		return plan, err
 	}
 	plan.Revision = recipe.Revision
 	plan.ArtifactSHA256 = hex.EncodeToString(hash.Sum(nil))
+	return plan, nil
+}
+
+func (backend *aurBusBackend) StageAUR(ctx context.Context, plan Plan) (string, error) {
+	if backend.pkg == nil {
+		return "", errInvalidPlan
+	}
 	digest, err := plan.transactionDigest()
 	if err != nil {
-		return Plan{}, err
+		return "", err
 	}
 	var offer transferOffer
 	if err := backend.call(ctx, "OpenAURTransfer", &offer, plan.Target.Name, plan.Revision); err != nil {
-		return Plan{}, err
+		return "", err
 	}
 	transferCtx, cancel := context.WithTimeout(ctx, transferLifetime)
 	defer cancel()
-	if err := sendAURFiles(transferCtx, offer, 0, pkg, sig); err != nil {
-		return Plan{}, err
+	if err := sendAURFiles(transferCtx, offer, 0, backend.pkg, backend.sig); err != nil {
+		return "", err
 	}
+	backend.releaseFiles()
 	var staged Plan
 	if err := backend.call(ctx, "StageAUR", &staged, offer.Address, digest); err != nil {
-		return Plan{}, err
+		return "", err
 	}
 	if staged.ArtifactSHA256 != plan.ArtifactSHA256 || staged.Revision != plan.Revision ||
 		staged.Target.Name != plan.Target.Name || staged.Token == "" || !time.Now().Before(staged.ExpiresAt) {
-		return Plan{}, errors.New("installation helper returned an invalid AUR staging receipt")
+		return "", errors.New("installation helper returned an invalid AUR staging receipt")
 	}
-	plan.Token, plan.ExpiresAt = staged.Token, staged.ExpiresAt
-	return plan, nil
+	return staged.Token, nil
 }
 
 func (backend *busBackend) call(ctx context.Context, method string, output any, arguments ...any) error {

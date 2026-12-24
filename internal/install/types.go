@@ -41,5 +41,6 @@ type Backend interface {
 type AURBackend interface {
 	Backend
 	CheckAUR(context.Context, string) (Plan, error)
-	StageAUR(context.Context, aurreview.Recipe, *os.File, *os.File) (Plan, error)
+	PreviewAUR(context.Context, aurreview.Recipe, *os.File, *os.File) (Plan, error)
+	StageAUR(context.Context, Plan) (string, error)
 }
