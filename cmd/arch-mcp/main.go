@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	enableInstall := flag.Bool("enable-install", false, "Enable the optional official package installation tool.")
+	enableInstall := flag.Bool("enable-install", false, "Enable installation from configured pacman repositories.")
 	enableAUR := flag.Bool("enable-aur-install", false, "Enable the optional AUR package installation tool.")
 	flag.Parse()
 	if err := newServer(*enableInstall, *enableAUR).Run(context.Background(), &mcp.StdioTransport{}); err != nil {

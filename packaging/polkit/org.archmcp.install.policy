@@ -2,9 +2,9 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <action id="org.archmcp.install.official">
-    <description>Install an official Arch Linux package</description>
-    <message>Authentication is required to install an official Arch Linux package</message>
+  <action id="org.archmcp.install.repository">
+    <description>Install a package from a configured pacman repository</description>
+    <message>Authentication is required to install a package from a configured pacman repository</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

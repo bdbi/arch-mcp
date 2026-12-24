@@ -19,11 +19,11 @@ type input struct {
 func Register(server *mcp.Server, open func(context.Context) (Backend, error)) {
 	registerInstaller(server, &mcp.Tool{
 		Name:        "install_package",
-		Description: "Install a package from the official Arch repositories.",
-	}, open, prepareOfficialInstall)
+		Description: "Install a package from the system's configured pacman repositories, including third-party repositories.",
+	}, open, prepareRepositoryInstall)
 }
 
-func prepareOfficialInstall(ctx context.Context, name string, backend Backend) (*confirmation, Result, error) {
+func prepareRepositoryInstall(ctx context.Context, name string, backend Backend) (*confirmation, Result, error) {
 	plan, err := backend.Prepare(ctx, name)
 	if err != nil {
 		return nil, Result{}, err

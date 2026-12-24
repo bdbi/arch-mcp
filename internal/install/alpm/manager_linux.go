@@ -313,18 +313,17 @@ func (tx *transaction) registerRepository(repo repository, defaults int) error {
 	if db == nil {
 		return tx.error("register repository")
 	}
+	var usage C.int
 	for _, option := range repo.settings {
 		switch option.key {
 		case "SigLevel":
 			continue
 		case "Usage":
-			usage, err := repositoryUsage(option.value)
+			flags, err := repositoryUsage(option.value)
 			if err != nil {
 				return err
 			}
-			if C.alpm_db_set_usage(db, usage) != 0 {
-				return tx.error("set repository usage")
-			}
+			usage |= flags
 		case "Server", "CacheServer":
 			if err := tx.addServer(db, option); err != nil {
 				return err
@@ -332,6 +331,9 @@ func (tx *transaction) registerRepository(repo repository, defaults int) error {
 		default:
 			return fmt.Errorf("unsupported pacman option %q in [%s]", option.key, repo.name)
 		}
+	}
+	if usage != 0 && C.alpm_db_set_usage(db, usage) != 0 {
+		return tx.error("set repository usage")
 	}
 	return nil
 }
@@ -389,7 +391,7 @@ func (tx *transaction) preparePackage(name, localPath string) error {
 		return nil
 	}
 	if C.valid_repository_files(tx.handle) == 0 {
-		return errors.New("invalid package filename in official repository database")
+		return errors.New("invalid package filename in repository database")
 	}
 	target, err := tx.addTarget(name, targetName, localPath)
 	if err != nil {
@@ -414,8 +416,15 @@ func (tx *transaction) preparePackage(name, localPath string) error {
 			return fmt.Errorf("%w: installation requires updating a package that is already installed", install.ErrPlanInvalidated)
 		}
 		entry := describePackage(pkg)
-		isAURTarget := localPath != "" && pkg == target && entry == tx.plan.Target && entry.Repository == "aur"
-		if !validMetadata(entry) || !isAURTarget && !isOfficial(entry.Repository) {
+		origin := C.alpm_pkg_get_origin(pkg)
+		if localPath != "" && pkg == target {
+			if origin != C.ALPM_PKG_FROM_FILE {
+				return errors.New("expected a local AUR package")
+			}
+		} else if origin != C.ALPM_PKG_FROM_SYNCDB || C.alpm_pkg_get_db(pkg) == nil {
+			return errors.New("expected a package from a configured repository")
+		}
+		if !validMetadata(entry) {
 			return errors.New("invalid package metadata in transaction")
 		}
 		tx.plan.Additions = append(tx.plan.Additions, entry)
@@ -428,7 +437,7 @@ func (tx *transaction) addTarget(name string, targetName *C.char, localPath stri
 	if localPath == "" {
 		target := tx.findTarget(targetName)
 		if target == nil {
-			return nil, fmt.Errorf("%w: package not found in configured official repositories", install.ErrPlanInvalidated)
+			return nil, fmt.Errorf("%w: package not found in configured repositories", install.ErrPlanInvalidated)
 		}
 		if C.alpm_add_pkg(tx.handle, target) != 0 {
 			return nil, tx.error("prepare")
@@ -480,7 +489,8 @@ func describePackage(pkg *C.alpm_pkg_t) install.Package {
 
 func validMetadata(pkg install.Package) bool {
 	return pkgname.Valid(pkg.Name) && pkg.Architecture != "" && utf8.ValidString(pkg.Architecture) && utf8.ValidString(pkg.Version) &&
-		pkg.Version != "" && strings.IndexFunc(pkg.Version+pkg.Architecture, unicode.IsControl) == -1
+		pkg.Repository != "" && utf8.ValidString(pkg.Repository) &&
+		pkg.Version != "" && strings.IndexFunc(pkg.Version+pkg.Architecture+pkg.Repository, unicode.IsControl) == -1
 }
 
 func (tx *transaction) Plan() install.Plan { return tx.plan }

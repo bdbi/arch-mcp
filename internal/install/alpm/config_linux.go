@@ -34,25 +34,28 @@ func parseConfiguration(data []byte) (configuration, error) {
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section = line[1 : len(line)-1]
-			if isOfficial(section) {
+			if section == "" {
+				return configuration{}, errors.New("empty pacman configuration section")
+			}
+			if section != "options" {
 				config.repos = append(config.repos, repository{name: section})
 			}
 			continue
 		}
 		key, value, _ := strings.Cut(line, "=")
 		entry := setting{strings.TrimSpace(key), strings.TrimSpace(value)}
-		switch {
-		case section == "options":
+		switch section {
+		case "options":
 			config.options = append(config.options, entry)
-		case isOfficial(section):
+		case "":
+			return configuration{}, errors.New("invalid pacman configuration")
+		default:
 			index := len(config.repos) - 1
 			config.repos[index].settings = append(config.repos[index].settings, entry)
-		case section == "":
-			return configuration{}, errors.New("invalid pacman configuration")
 		}
 	}
-	if config.root() == "" || config.dbPath() == "" || len(config.repos) == 0 {
-		return configuration{}, errors.New("pacman configuration has no root, database, or official repositories")
+	if config.root() == "" || config.dbPath() == "" {
+		return configuration{}, errors.New("pacman configuration has no root or database")
 	}
 	return config, nil
 }
@@ -67,12 +70,6 @@ func readSetting(settings []setting, key string) string {
 		}
 	}
 	return ""
-}
-
-func isOfficial(name string) bool {
-	base := strings.TrimSuffix(strings.TrimSuffix(name, "-testing"), "-staging")
-	return slices.Contains([]string{"core", "extra", "multilib"}, base) &&
-		(name == base || name == base+"-testing" || name == base+"-staging")
 }
 
 func signatureFlags(settings []setting, key string, defaults int) (int, error) {

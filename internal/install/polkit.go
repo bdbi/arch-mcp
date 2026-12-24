@@ -12,7 +12,7 @@ import (
 const (
 	polkitName = "org.freedesktop.PolicyKit1"
 	polkitPath = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
-	actionID   = "org.archmcp.install.official"
+	actionID   = "org.archmcp.install.repository"
 	aurAction  = "org.archmcp.install.aur"
 
 	noInteraction        uint32 = 0
