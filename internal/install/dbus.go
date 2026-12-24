@@ -2,8 +2,11 @@ package install
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"time"
 
@@ -56,14 +59,15 @@ func (backend *busBackend) CheckAUR(ctx context.Context, name string) (Plan, err
 }
 
 func (backend *busBackend) StageAUR(ctx context.Context, recipe aurreview.Recipe, file, signature *os.File) (Plan, error) {
-	pkg, err := sealAURFile(ctx, file, maxArtifactBytes)
+	hash := sha256.New()
+	pkg, err := sealAURFile(ctx, file, maxArtifactBytes, hash)
 	if err != nil {
 		return Plan{}, err
 	}
 	defer pkg.Close()
 	var sig *os.File
 	if signature != nil {
-		sig, err = sealAURFile(ctx, signature, maxSignatureBytes)
+		sig, err = sealAURFile(ctx, signature, maxSignatureBytes, io.Discard)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -80,6 +84,9 @@ func (backend *busBackend) StageAUR(ctx context.Context, recipe aurreview.Recipe
 	}
 	var plan Plan
 	err = backend.call(ctx, "StageAUR", &plan, offer.Address)
+	if err == nil && !plan.AlreadyInstalled && plan.ArtifactSHA256 != hex.EncodeToString(hash.Sum(nil)) {
+		return Plan{}, errors.New("staged AUR package digest does not match the sealed package")
+	}
 	return plan, err
 }
 

@@ -16,7 +16,7 @@ import (
 
 const artifactSeals = unix.F_SEAL_WRITE | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_SEAL
 
-func sealAURFile(ctx context.Context, source *os.File, limit int64) (*os.File, error) {
+func sealAURFile(ctx context.Context, source *os.File, limit int64, extra io.Writer) (*os.File, error) {
 	info, err := source.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limit {
 		return nil, errors.New("AUR artifact must be a regular file within the size limit")
@@ -28,7 +28,7 @@ func sealAURFile(ctx context.Context, source *os.File, limit int64) (*os.File, e
 	file := os.NewFile(uintptr(fd), "AUR artifact snapshot")
 	defer file.Close()
 	reader := io.NewSectionReader(source, 0, info.Size())
-	if err := copyArtifactBytes(ctx, reader, file); err != nil {
+	if err := copyArtifactBytes(ctx, reader, io.MultiWriter(file, extra)); err != nil {
 		return nil, err
 	}
 	if _, err := unix.FcntlInt(file.Fd(), unix.F_ADD_SEALS, artifactSeals); err != nil {

@@ -5,13 +5,14 @@ package install
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 )
 
 var errTransferUnsupported = errors.New("AUR artifact transfers require Linux")
 
-func sealAURFile(context.Context, *os.File, int64) (*os.File, error) {
+func sealAURFile(context.Context, *os.File, int64, io.Writer) (*os.File, error) {
 	return nil, errTransferUnsupported
 }
 
