@@ -43,7 +43,7 @@ func (polkit Polkit) Authorize(ctx context.Context, sender string, target Packag
 
 func (polkit Polkit) AuthorizeArtifact(ctx context.Context, sender string, target Package, digest string) error {
 	return polkit.checkAuthorization(ctx, sender, aurAction, allowUserInteraction,
-		fmt.Sprintf("Install local AUR package %s %s? SHA-256: %s", target.Name, target.Version, digest))
+		fmt.Sprintf("Install local AUR package %s? SHA-256: %s", target.Name, digest))
 }
 
 func (polkit Polkit) Check(ctx context.Context, sender string, target Package) error {

@@ -77,7 +77,7 @@ func (service *Service) openAURTransfer(ctx context.Context, sender, name, revis
 	return transferOffer{Address: address, Key: transfer.key}, nil
 }
 
-func (service *Service) stageAURTransfer(ctx context.Context, sender, address string) (Plan, error) {
+func (service *Service) stageAURTransfer(ctx context.Context, sender, address, digest string) (Plan, error) {
 	ctx, done, err := service.beginRequest(ctx)
 	if err != nil {
 		return Plan{}, err
@@ -110,7 +110,7 @@ func (service *Service) stageAURTransfer(ctx context.Context, sender, address st
 	if signature != nil {
 		defer signature.Close()
 	}
-	return service.StageAUR(ctx, sender, transfer.name, transfer.revision, pkg, signature)
+	return service.StageAUR(ctx, sender, transfer.name, transfer.revision, digest, pkg, signature)
 }
 
 func (service *Service) forgetTransferLocked(sender string) {

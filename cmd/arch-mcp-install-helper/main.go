@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -16,7 +17,16 @@ import (
 
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "--preview-aur" {
-		if err := alpm.RunLocalPreview(os.Stdin, os.Stdout, os.Args[2], os.Args[3]); err != nil {
+		if os.Geteuid() == 0 {
+			fmt.Fprintln(os.Stderr, "AUR preview must run as an unprivileged user")
+			os.Exit(1)
+		}
+		plan, err := alpm.NewManager().PreviewLocal(os.Args[2], os.Args[3])
+		reply := install.PreviewReply{Plan: plan}
+		if err != nil {
+			reply.Error = err.Error()
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(reply); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

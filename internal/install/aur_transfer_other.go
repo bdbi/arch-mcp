@@ -12,6 +12,10 @@ import (
 
 var errTransferUnsupported = errors.New("AUR artifact transfers require Linux")
 
+func previewAUR(context.Context, string, *os.File, *os.File) (Plan, error) {
+	return Plan{}, errTransferUnsupported
+}
+
 func sealAURFile(context.Context, *os.File, int64, io.Writer) (*os.File, error) {
 	return nil, errTransferUnsupported
 }

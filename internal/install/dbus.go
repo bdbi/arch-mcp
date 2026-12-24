@@ -73,8 +73,18 @@ func (backend *busBackend) StageAUR(ctx context.Context, recipe aurreview.Recipe
 		}
 		defer sig.Close()
 	}
+	plan, err := previewAUR(ctx, recipe.Name, pkg, sig)
+	if err != nil || plan.AlreadyInstalled {
+		return plan, err
+	}
+	plan.Revision = recipe.Revision
+	plan.ArtifactSHA256 = hex.EncodeToString(hash.Sum(nil))
+	digest, err := plan.transactionDigest()
+	if err != nil {
+		return Plan{}, err
+	}
 	var offer transferOffer
-	if err := backend.call(ctx, "OpenAURTransfer", &offer, recipe.Name, recipe.Revision); err != nil {
+	if err := backend.call(ctx, "OpenAURTransfer", &offer, plan.Target.Name, plan.Revision); err != nil {
 		return Plan{}, err
 	}
 	transferCtx, cancel := context.WithTimeout(ctx, transferLifetime)
@@ -82,12 +92,16 @@ func (backend *busBackend) StageAUR(ctx context.Context, recipe aurreview.Recipe
 	if err := sendAURFiles(transferCtx, offer, 0, pkg, sig); err != nil {
 		return Plan{}, err
 	}
-	var plan Plan
-	err = backend.call(ctx, "StageAUR", &plan, offer.Address)
-	if err == nil && !plan.AlreadyInstalled && plan.ArtifactSHA256 != hex.EncodeToString(hash.Sum(nil)) {
-		return Plan{}, errors.New("staged AUR package digest does not match the sealed package")
+	var staged Plan
+	if err := backend.call(ctx, "StageAUR", &staged, offer.Address, digest); err != nil {
+		return Plan{}, err
 	}
-	return plan, err
+	if staged.ArtifactSHA256 != plan.ArtifactSHA256 || staged.Revision != plan.Revision ||
+		staged.Target.Name != plan.Target.Name || staged.Token == "" || !time.Now().Before(staged.ExpiresAt) {
+		return Plan{}, errors.New("installation helper returned an invalid AUR staging receipt")
+	}
+	plan.Token, plan.ExpiresAt = staged.Token, staged.ExpiresAt
+	return plan, nil
 }
 
 func (backend *busBackend) call(ctx context.Context, method string, output any, arguments ...any) error {
@@ -186,10 +200,10 @@ func (server busService) OpenAURTransfer(sender dbus.Sender, name, revision stri
 	return encodeBusResult(offer, err)
 }
 
-func (server busService) StageAUR(sender dbus.Sender, address string) (string, *dbus.Error) {
+func (server busService) StageAUR(sender dbus.Sender, address, digest string) (string, *dbus.Error) {
 	ctx, done := server.watchSender(string(sender))
 	defer done()
-	plan, err := server.service.stageAURTransfer(ctx, string(sender), address)
+	plan, err := server.service.stageAURTransfer(ctx, string(sender), address, digest)
 	return encodeBusResult(plan, err)
 }
 

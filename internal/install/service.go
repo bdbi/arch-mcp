@@ -159,10 +159,16 @@ func (service *Service) Apply(ctx context.Context, sender, token string) (Result
 	}
 	defer tx.Close()
 	current := tx.Plan()
-	if current.AlreadyInstalled || current.Target != plan.Target || !slices.Equal(current.Additions, plan.Additions) {
+	if current.AlreadyInstalled {
 		return Result{}, errTransactionChanged
 	}
-	if plan.staged != nil && !plan.staged.matchesDigest() {
+	if plan.staged != nil {
+		digest, err := current.transactionDigest()
+		if err != nil || current.Target.Name != plan.Target.Name || current.Target.Repository != "aur" ||
+			digest != plan.staged.planDigest || !plan.staged.matchesDigest() {
+			return Result{}, errTransactionChanged
+		}
+	} else if current.Target != plan.Target || !slices.Equal(current.Additions, plan.Additions) {
 		return Result{}, errTransactionChanged
 	}
 	if err := service.beginCommit(ctx); err != nil {

@@ -16,6 +16,7 @@ const (
 
 type stagedArtifact struct {
 	path, digest string
+	planDigest   string
 	release      func()
 	once         sync.Once
 }

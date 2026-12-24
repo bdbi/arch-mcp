@@ -76,6 +76,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"arch-mcp/internal/install"
@@ -83,23 +84,20 @@ import (
 )
 
 type Manager struct {
-	readConfig func() ([]byte, error)
-	gate       chan struct{}
-	gpgDir     string
+	gate   chan struct{}
+	gpgDir string
 }
 
 func NewManager() *Manager {
-	return newManager(func() ([]byte, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "/usr/bin/pacman-conf", "--config", "/etc/pacman.conf")
-		cmd.Env = []string{"PATH=/usr/bin", "LC_ALL=C"}
-		return cmd.Output()
-	})
+	return &Manager{gate: make(chan struct{}, 1)}
 }
 
-func newManager(readConfig func() ([]byte, error)) *Manager {
-	return &Manager{readConfig: readConfig, gate: make(chan struct{}, 1)}
+func readConfig(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/pacman-conf", "--config", "/etc/pacman.conf")
+	cmd.Env = []string{"PATH=/usr/bin", "LC_ALL=C"}
+	return cmd.Output()
 }
 
 type transaction struct {
@@ -130,7 +128,10 @@ func (manager *Manager) PrepareLocalLocked(ctx context.Context, name, path strin
 	return manager.prepare(ctx, name, path, 0, false)
 }
 
-func (manager *Manager) previewLocal(name, path string) (install.Plan, error) {
+func (manager *Manager) PreviewLocal(name, path string) (install.Plan, error) {
+	if !pkgname.Valid(name) || !filepath.IsAbs(path) {
+		return install.Plan{}, errors.New("invalid AUR preview arguments")
+	}
 	tx, err := manager.prepare(context.Background(), name, path, C.ALPM_TRANS_FLAG_NOLOCK, false)
 	if err != nil {
 		return install.Plan{}, err
@@ -163,9 +164,12 @@ func (manager *Manager) prepare(ctx context.Context, name, localPath string, fla
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := manager.readConfig()
+	data, err := readConfig(ctx)
 	if err != nil {
 		return nil, errors.New("could not read the pacman configuration")
+	}
+	if localPath != "" && flags == C.ALPM_TRANS_FLAG_NOLOCK && len(data) > 1<<20 {
+		return nil, errors.New("pacman configuration exceeds the AUR preview limit")
 	}
 	config, err := parseConfiguration(data)
 	if err != nil {
@@ -460,7 +464,7 @@ func describePackage(pkg *C.alpm_pkg_t) install.Package {
 }
 
 func validMetadata(pkg install.Package) bool {
-	return pkgname.Valid(pkg.Name) && pkg.Architecture != "" &&
+	return pkgname.Valid(pkg.Name) && pkg.Architecture != "" && utf8.ValidString(pkg.Architecture) && utf8.ValidString(pkg.Version) &&
 		pkg.Version != "" && strings.IndexFunc(pkg.Version+pkg.Architecture, unicode.IsControl) == -1
 }
 
