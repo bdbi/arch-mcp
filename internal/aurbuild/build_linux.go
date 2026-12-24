@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"arch-mcp/internal/aurreview"
+	"arch-mcp/internal/local"
 
 	"golang.org/x/sys/unix"
 )
@@ -20,6 +21,13 @@ import (
 func Build(ctx context.Context, recipe aurreview.Recipe) (*Artifact, error) {
 	if os.Geteuid() == 0 {
 		return nil, errors.New("makepkg must run as an unprivileged user")
+	}
+	installed, err := local.IsInstalled(ctx, "base-devel")
+	if err != nil {
+		return nil, fmt.Errorf("could not check base-devel: %w", err)
+	}
+	if !installed {
+		return nil, errors.New("AUR builds require base-devel. Install it with: sudo pacman -S --needed base-devel")
 	}
 	return build(ctx, recipe, aurreview.Materialize, (*exec.Cmd).Run)
 }

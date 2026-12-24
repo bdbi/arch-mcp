@@ -47,6 +47,14 @@ func Register(server *mcp.Server) {
 	})
 }
 
+func IsInstalled(ctx context.Context, name string) (bool, error) {
+	_, err := queryInstalled(ctx, name, runPacman)
+	if errors.Is(err, errNotInstalled) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func queryInstalled(ctx context.Context, name string, run func(context.Context, ...string) ([]byte, error)) (InstalledPackage, error) {
 	if !pkgname.Valid(name) {
 		return InstalledPackage{}, errors.New("invalid package name")
