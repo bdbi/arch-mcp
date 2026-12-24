@@ -224,7 +224,7 @@ func (tx *transaction) open(config configuration) error {
 	if tx.asked == nil || C.set_question_policy(tx.handle, tx.asked) != 0 {
 		return errors.New("could not configure package manager questions")
 	}
-	level, err := signatureLevel(config.options, 1)
+	level, err := signatureFlags(config.options, "SigLevel", C.ALPM_SIG_PACKAGE|C.ALPM_SIG_DATABASE)
 	if err != nil {
 		return err
 	}
@@ -237,6 +237,13 @@ func (tx *transaction) open(config configuration) error {
 	}
 	if C.alpm_option_set_local_file_siglevel(tx.handle, C.int(localSignatures)) != 0 {
 		return tx.error("configure local file signatures")
+	}
+	remoteSignatures, err := signatureFlags(config.options, "RemoteFileSigLevel", level)
+	if err != nil {
+		return err
+	}
+	if C.alpm_option_set_remote_file_siglevel(tx.handle, C.int(remoteSignatures)) != 0 {
+		return tx.error("configure remote file signatures")
 	}
 	for _, option := range config.options {
 		if err := tx.applyOption(option); err != nil {
@@ -296,7 +303,7 @@ func (tx *transaction) applyOption(option setting) error {
 }
 
 func (tx *transaction) registerRepository(repo repository, defaults int) error {
-	signatures, err := signatureLevel(repo.settings, defaults)
+	signatures, err := signatureFlags(repo.settings, "SigLevel", defaults)
 	if err != nil {
 		return err
 	}

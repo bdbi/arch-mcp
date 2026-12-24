@@ -2,6 +2,9 @@
 
 package alpm
 
+// #include <alpm.h>
+import "C"
+
 import (
 	"errors"
 	"fmt"
@@ -72,44 +75,34 @@ func isOfficial(name string) bool {
 		(name == base || name == base+"-testing" || name == base+"-staging")
 }
 
-// libalpm uses the same four signature flags for packages and databases, at different offsets.
-func signatureLevel(settings []setting, defaults int) (int, error) {
-	level, err := signatureFlags(settings, "SigLevel", defaults)
-	if err != nil {
-		return 0, err
-	}
-	if level&15 != 1 {
-		return 0, errors.New("installation requires trusted package signatures")
-	}
-	return level, nil
-}
-
 func signatureFlags(settings []setting, key string, defaults int) (int, error) {
 	level := defaults
 	for _, entry := range settings {
 		if entry.key != key {
 			continue
 		}
-		offset := 0
+		check, optional := C.ALPM_SIG_PACKAGE, C.ALPM_SIG_PACKAGE_OPTIONAL
+		trust := C.ALPM_SIG_PACKAGE_MARGINAL_OK | C.ALPM_SIG_PACKAGE_UNKNOWN_OK
 		value := strings.TrimPrefix(entry.value, "Package")
 		if strings.HasPrefix(value, "Database") {
-			offset = 10
+			check, optional = C.ALPM_SIG_DATABASE, C.ALPM_SIG_DATABASE_OPTIONAL
+			trust = C.ALPM_SIG_DATABASE_MARGINAL_OK | C.ALPM_SIG_DATABASE_UNKNOWN_OK
 			value = strings.TrimPrefix(value, "Database")
 		} else if value == entry.value {
 			return 0, fmt.Errorf("unsupported pacman signature setting %q", entry.value)
 		}
 		switch value {
 		case "Required":
-			level |= 1 << offset
-			level &^= 2 << offset
+			level |= check
+			level &^= optional
 		case "Optional":
-			level |= 3 << offset
+			level |= check | optional
 		case "Never":
-			level &^= 1 << offset
+			level &^= check | optional | trust
 		case "TrustedOnly":
-			level &^= 12 << offset
+			level &^= trust
 		case "TrustAll":
-			level |= 12 << offset
+			level |= trust
 		default:
 			return 0, fmt.Errorf("unsupported pacman signature setting %q", entry.value)
 		}
