@@ -10,6 +10,8 @@ All AUR features in `arch-mcp` are a work in progress and haven't been tested th
 
 AUR installation is disabled by default. AUR search, package lookup, and recipe review are available in read-only mode.
 
+**Only confirm a build if you trust the recipe.** `makepkg` runs the `PKGBUILD` with your permissions and without a sandbox. It can read or change your files. If you decline the installation later, any changes the build made will remain.
+
 ## Build
 
 ### Server only
@@ -141,9 +143,7 @@ The actions are `org.archmcp.install.official` and `org.archmcp.install.aur`. Gr
 
 **AUR packages**
 
-- The helper checks whether installation is allowed or could be authorized, without prompting.
-- You confirm the Git revision to build.
-- `makepkg` runs as your user without a sandbox. If dependencies are missing, the build stops.
-- The MCP client shows the built package's SHA-256 and what will be installed. The plan can include dependencies from official repositories.
-- You confirm the installation plan.
-- The helper checks Polkit authorization again for the built package before installing.
+- You confirm the source and Git revision before `makepkg` builds the package.
+- You review the package checksum and the list of packages to install, including dependencies.
+- If you confirm the installation, the server sends the package to the helper.
+- The helper checks Polkit authorization and verifies that the package and installation plan still match what you approved.
