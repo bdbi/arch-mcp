@@ -16,7 +16,7 @@ AUR installation is disabled by default. AUR search, package lookup, and recipe 
 
 ### Server only
 
-The standalone server supports read-only use. Installing official or AUR packages requires the helper included in the [Arch package](#arch-package).
+The standalone server supports read-only use. Installing packages requires the helper included in the [Arch package](#arch-package).
 
 From the project directory run:
 
@@ -81,7 +81,7 @@ claude mcp add --scope user --transport stdio arch-mcp -- "/path/to/arch-mcp"
 | `aur_package_info` | Look up an AUR package's version, maintainer, and other metadata. |
 | `aur_pkgbuild` | Read an AUR package's `PKGBUILD` without running it. |
 | `local_installed_package` | Check whether a package is installed and get its version from `pacman`. |
-| `install_package` | Install a package from the official repositories. Requires `--enable-install`. |
+| `install_package` | Install a package from the system's configured pacman repositories, including third-party repositories. Requires `--enable-install`. |
 | `install_aur_package` | Build and install an AUR package. Requires `--enable-aur-install` on both the server and the helper. |
 
 | MCP prompt | Argument | What it's for |
@@ -95,7 +95,7 @@ claude mcp add --scope user --transport stdio arch-mcp -- "/path/to/arch-mcp"
 To enable package installation, [install the Arch package](#arch-package) and configure one of these launch commands in your MCP client. The client must support MCP confirmation forms.
 
 ```sh
-# Official packages
+# Packages from configured pacman repositories
 /usr/bin/arch-mcp --enable-install
 
 # AUR packages
@@ -104,6 +104,8 @@ To enable package installation, [install the Arch package](#arch-package) and co
 # Both
 /usr/bin/arch-mcp --enable-install --enable-aur-install
 ```
+
+Building AUR packages requires `base-devel`.
 
 For AUR, enable installs on the helper:
 
@@ -133,9 +135,11 @@ D-Bus starts the helper on demand.
 
 The helper checks the host's Polkit policy for each installation. The packaged defaults require administrator authentication for active local sessions and deny other sessions. Local rules can allow, deny, or reuse a temporary authorization without showing a password prompt. MCP confirmation is still required by the server.
 
-The actions are `org.archmcp.install.official` and `org.archmcp.install.aur`. Grant the AUR action with care: it allows the caller to install local packages whose scripts can run as root. Clients calling the helper directly over D-Bus do not go through MCP confirmation.
+The actions are `org.archmcp.install.repository` and `org.archmcp.install.aur`. Grant the AUR action with care: it allows the caller to install local packages whose scripts can run as root. Clients calling the helper directly over D-Bus do not go through MCP confirmation.
 
-**Official packages**
+Both installation tools respect your system's pacman configuration (`/etc/pacman.conf`), including repository priority, signature policies and download settings.
+
+**Repository packages**
 
 - The MCP client shows what will be installed.
 - You confirm the installation plan.
